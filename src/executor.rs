@@ -204,6 +204,13 @@ pub fn write_zero_regions(path: &str, plan: QuickWipePlan, progress: &ProgressSi
         write_zero_span(&mut file, plan.tail_mib * MIB, &chunk, &mut done, total, tail_stage, progress)?;
     }
 
+    // Llegar aquí solo significa que los bytes ya se encolaron en el SO.
+    // sync_all() fuerza al kernel a confirmar que quedaron físicamente en
+    // el disco: en un disco con sectores dañados, ESTE es el paso que
+    // puede colgarse (mismo bloqueo a nivel de kernel que un `diskutil
+    // unmountDisk`), con la barra ya en 100% pero la operación sin
+    // terminar de verdad. Reportamos la etapa para que quede claro.
+    progress.report("Sincronizando con el disco (fsync)... puede tardar si el disco falla", total, total);
     file.sync_all().ok();
     progress.report("Wipe completado", total, total);
     Ok(total)
@@ -644,5 +651,14 @@ mod tests {
         let updates: Vec<_> = rx.try_iter().collect();
         assert!(updates.iter().any(|u| u.stage.contains("cabecera")));
         assert!(updates.iter().any(|u| u.stage.contains("respaldo")));
+
+        // Debe existir una etapa explícita de sincronización ANTES del
+        // "Wipe completado" final: es el paso que puede colgarse en un
+        // disco con sectores dañados, incluso con el 100% ya alcanzado.
+        let sync_index = updates.iter().position(|u| u.stage.contains("Sincronizando"));
+        let done_index = updates.iter().position(|u| u.stage == "Wipe completado");
+        assert!(sync_index.is_some(), "falta la etapa de sincronización antes de terminar");
+        assert!(sync_index.unwrap() < done_index.unwrap(), "sincronizar debe reportarse antes de completar");
+        assert_eq!(updates[sync_index.unwrap()].current, plan.total_bytes());
     }
 }

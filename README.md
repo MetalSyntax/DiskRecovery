@@ -61,6 +61,17 @@ esa verificación puede tardar minutos o colgarse. DiskRecovery en cambio:
     exactamente donde el disco empieza a fallar).
   - Al terminar, la pantalla de resultado muestra la **duración total**
     de la operación.
+  - **Importante sobre el 100%**: en el wipe rápido, llegar al 100% solo
+    significa que todos los bytes de ceros ya se escribieron (`write`);
+    después de eso la app llama a `fsync` para confirmar que el disco los
+    recibió de verdad. En un disco con sectores dañados, **ese `fsync`
+    final es el que puede colgarse** (mismo tipo de bloqueo a nivel de
+    kernel que un `diskutil unmountDisk` colgado). Por eso puedes ver la
+    barra en 100% y el aviso de estancamiento a la vez: no es una
+    contradicción, es el disco fallando justo en la confirmación final.
+    Si eso ocurre, el proceso puede quedar en estado `U` (uninterruptible
+    sleep) — ni `kill -9` lo mata hasta que el disco responda o lo
+    desconectes físicamente por USB.
 
 ## Requisitos
 
