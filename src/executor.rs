@@ -216,6 +216,33 @@ pub fn write_zero_regions(path: &str, plan: QuickWipePlan, progress: &ProgressSi
     Ok(total)
 }
 
+/// Pone a cero el disco COMPLETO, a diferencia de `write_zero_regions` (que
+/// solo toca cabecera/cola). Forzar una escritura en cada sector hace que,
+/// si el firmware del disco encuentra uno que no puede escribir de forma
+/// fiable, lo reasigne a un sector de repuesto — siempre que aún le queden
+/// sectores de repuesto disponibles. Esto NO "repara" sectores cuando ya no
+/// hay repuestos, ni arregla fallos mecánicos (cabezal, motor).
+pub fn write_zero_full_disk(path: &str, total_bytes: u64, progress: &ProgressSink) -> Result<u64> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .open(path)
+        .with_context(|| format!("no se pudo abrir {path} para escritura (¿faltan privilegios de root? usa sudo)"))?;
+
+    let chunk = vec![0u8; CHUNK_BYTES as usize];
+    let mut done: u64 = 0;
+    let stage = "Escribiendo ceros en todo el disco (forzando reasignación de sectores dañados)";
+    progress.report(stage, done, total_bytes);
+    write_zero_span(&mut file, total_bytes, &chunk, &mut done, total_bytes, stage, progress)?;
+
+    // Mismo matiz que en el wipe rápido: llegar al 100% solo significa que
+    // los bytes ya se encolaron; fsync es el paso que puede colgarse si el
+    // disco falla al confirmar la escritura de verdad.
+    progress.report("Sincronizando con el disco (fsync)... puede tardar si el disco falla", total_bytes, total_bytes);
+    file.sync_all().ok();
+    progress.report("Barrido completo terminado", total_bytes, total_bytes);
+    Ok(total_bytes)
+}
+
 fn write_zero_span(
     file: &mut File,
     mut remaining: u64,
@@ -248,6 +275,15 @@ pub trait DiskExecutor {
         progress: &ProgressSink,
     ) -> Result<CommandOutput>;
     fn quick_wipe(&self, identifier: &str, size_bytes: u64, progress: &ProgressSink) -> Result<CommandOutput>;
+    /// Operación de solo lectura: no modifica el disco. Combina el
+    /// `SMARTStatus` que ya reporta `diskutil info` con los atributos SMART
+    /// detallados de `smartctl` (sectores reasignados/pendientes) cuando
+    /// smartmontools está instalado.
+    fn smart_check(&self, identifier: &str) -> Result<CommandOutput>;
+    /// Pone a cero el disco completo (a diferencia de `quick_wipe`, que solo
+    /// toca cabecera/cola) para forzar al firmware a intentar reasignar
+    /// sectores dañados a la zona de repuesto, si aún le queda.
+    fn full_zero_wipe(&self, identifier: &str, size_bytes: u64, progress: &ProgressSink) -> Result<CommandOutput>;
 }
 
 pub struct RealExecutor {
@@ -377,6 +413,72 @@ impl DiskExecutor for RealExecutor {
             stderr: String::new(),
         })
     }
+
+    fn smart_check(&self, identifier: &str) -> Result<CommandOutput> {
+        if self.dry_run {
+            return Ok(CommandOutput {
+                success: true,
+                command_line: format!("[SIMULACIÓN] no se ejecutó: diskutil info {identifier} / smartctl -a /dev/{identifier}"),
+                stdout: "No se ejecutó ningún chequeo real (--dry-run).".to_string(),
+                stderr: String::new(),
+            });
+        }
+
+        let diskutil_out = self.run("diskutil", &["info".to_string(), identifier.to_string()])?;
+        let smartctl_target = format!("/dev/{identifier}");
+        let mut stdout = format!("=== diskutil info {identifier} ===\n{}\n", diskutil_out.stdout);
+        match Command::new("smartctl").args(["-a", &smartctl_target]).output() {
+            Ok(o) => {
+                stdout.push_str(&format!(
+                    "\n=== smartctl -a {smartctl_target} ===\n{}",
+                    String::from_utf8_lossy(&o.stdout)
+                ));
+                if !o.stderr.is_empty() {
+                    stdout.push_str(&format!("\n{}", String::from_utf8_lossy(&o.stderr)));
+                }
+            }
+            Err(_) => stdout.push_str(
+                "\n(smartctl no está instalado: instala smartmontools con 'brew install smartmontools' \
+                 para ver atributos SMART detallados como sectores reasignados/pendientes. \
+                 Sin él, solo se muestra el SMARTStatus resumido de diskutil.)",
+            ),
+        }
+
+        Ok(CommandOutput {
+            success: diskutil_out.success,
+            command_line: format!("diskutil info {identifier} && smartctl -a {smartctl_target}"),
+            stdout,
+            stderr: diskutil_out.stderr,
+        })
+    }
+
+    fn full_zero_wipe(&self, identifier: &str, size_bytes: u64, progress: &ProgressSink) -> Result<CommandOutput> {
+        self.unmount_disk(identifier)?;
+        let raw = raw_device_path(identifier);
+
+        if self.dry_run {
+            progress.report("Simulación: barrido completo terminado", size_bytes, size_bytes);
+            return Ok(CommandOutput {
+                success: true,
+                command_line: format!("[SIMULACIÓN] escribiría {size_bytes} bytes de ceros en {raw}"),
+                stdout: "No se ejecutó ninguna escritura real (--dry-run).".to_string(),
+                stderr: String::new(),
+            });
+        }
+
+        let total = write_zero_full_disk(&raw, size_bytes, progress)?;
+        Ok(CommandOutput {
+            success: true,
+            command_line: format!("escribir ceros (disco completo) -> {raw}"),
+            stdout: format!(
+                "Se escribieron {total} bytes de ceros en {raw}. Si el disco tenía sectores de repuesto \
+                 disponibles, este paso pudo forzar su reasignación. Ejecuta el chequeo SMART para \
+                 confirmarlo (busca 'Reallocated_Sector_Ct' / 'Current_Pending_Sector'); si ya no hay \
+                 repuestos o el fallo es mecánico, esto no lo arregla."
+            ),
+            stderr: String::new(),
+        })
+    }
 }
 
 /// Comprueba si el proceso corre como root, requisito para escribir en
@@ -410,6 +512,8 @@ pub mod testing {
             volume_name: String,
         },
         QuickWipe { identifier: String, size_bytes: u64 },
+        SmartCheck { identifier: String },
+        FullWipe { identifier: String, size_bytes: u64 },
     }
 
     pub struct MockExecutor {
@@ -505,6 +609,45 @@ pub mod testing {
                 stderr: String::new(),
             })
         }
+
+        fn smart_check(&self, identifier: &str) -> Result<CommandOutput> {
+            self.calls.borrow_mut().push(Call::SmartCheck { identifier: identifier.to_string() });
+            if *self.fail_next.borrow() {
+                return Ok(CommandOutput {
+                    success: false,
+                    command_line: "diskutil info ... && smartctl ...".to_string(),
+                    stdout: String::new(),
+                    stderr: "simulated failure".to_string(),
+                });
+            }
+            Ok(CommandOutput {
+                success: true,
+                command_line: format!("diskutil info {identifier} && smartctl -a /dev/{identifier}"),
+                stdout: "SMART OK".to_string(),
+                stderr: String::new(),
+            })
+        }
+
+        fn full_zero_wipe(&self, identifier: &str, size_bytes: u64, _progress: &ProgressSink) -> Result<CommandOutput> {
+            self.calls.borrow_mut().push(Call::FullWipe {
+                identifier: identifier.to_string(),
+                size_bytes,
+            });
+            if *self.fail_next.borrow() {
+                return Ok(CommandOutput {
+                    success: false,
+                    command_line: "dd if=/dev/zero (full) ...".to_string(),
+                    stdout: String::new(),
+                    stderr: "simulated failure".to_string(),
+                });
+            }
+            Ok(CommandOutput {
+                success: true,
+                command_line: "dd if=/dev/zero (full) ...".to_string(),
+                stdout: "Full wipe OK".to_string(),
+                stderr: String::new(),
+            })
+        }
     }
 }
 
@@ -587,6 +730,54 @@ mod tests {
         let updates: Vec<_> = rx.try_iter().collect();
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].current, updates[0].total);
+    }
+
+    #[test]
+    fn dry_run_full_zero_wipe_reports_instant_completion_without_touching_disk() {
+        let executor = RealExecutor::new(true);
+        let (tx, rx) = channel();
+        let sink = ProgressSink::new(tx);
+        let result = executor.full_zero_wipe("disk99", 320_072_933_376, &sink).unwrap();
+        assert!(result.success);
+        let updates: Vec<_> = rx.try_iter().collect();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].current, updates[0].total);
+    }
+
+    #[test]
+    fn dry_run_smart_check_does_not_run_smartctl() {
+        let executor = RealExecutor::new(true);
+        let result = executor.smart_check("disk99").unwrap();
+        assert!(result.success);
+        assert!(result.stdout.contains("dry-run") || result.stdout.contains("no se ejecutó"));
+    }
+
+    /// A diferencia de `write_zero_regions` (solo cabecera/cola), esta pasada
+    /// debe dejar el archivo entero a cero.
+    #[test]
+    fn write_zero_full_disk_zeroes_the_whole_file() {
+        let size_mib = 20u64;
+        let pattern = vec![0xCDu8; (size_mib * MIB) as usize];
+
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        tmp.write_all(&pattern).unwrap();
+        tmp.flush().unwrap();
+        let path = tmp.path().to_str().unwrap().to_string();
+
+        let total_bytes = size_mib * MIB;
+        let (tx, rx) = channel();
+        let sink = ProgressSink::new(tx);
+        let written = write_zero_full_disk(&path, total_bytes, &sink).unwrap();
+        assert_eq!(written, total_bytes);
+
+        let mut buf = Vec::new();
+        File::open(&path).unwrap().read_to_end(&mut buf).unwrap();
+        assert!(buf.iter().all(|b| *b == 0), "el disco completo debe quedar a cero");
+
+        let updates: Vec<_> = rx.try_iter().collect();
+        assert!(updates.windows(2).all(|w| w[0].current <= w[1].current), "el progreso no debe retroceder");
+        assert_eq!(updates.last().unwrap().current, total_bytes);
+        assert!(updates.iter().any(|u| u.stage.contains("Sincronizando")));
     }
 
     #[test]

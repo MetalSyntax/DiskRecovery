@@ -149,10 +149,10 @@ fn draw_action_menu(frame: &mut Frame, area: Rect, app: &App) {
             } else {
                 Style::default()
             };
-            let color = if matches!(item, crate::app::ActionMenuItem::QuickWipe) {
-                DANGER
-            } else {
-                Color::White
+            let color = match item {
+                crate::app::ActionMenuItem::QuickWipe | crate::app::ActionMenuItem::FullWipe => DANGER,
+                crate::app::ActionMenuItem::SmartCheck => OK,
+                _ => Color::White,
             };
             ListItem::new(Line::from(Span::styled(item.label(), Style::default().fg(color)))).style(style)
         })

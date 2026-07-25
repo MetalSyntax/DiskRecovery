@@ -218,10 +218,13 @@ fn handle_key(app: &mut App, code: KeyCode) -> UiAction {
                 app.move_action_menu_selection(1);
                 UiAction::None
             }
-            KeyCode::Enter => {
-                app.confirm_action_menu_selection();
-                UiAction::None
-            }
+            KeyCode::Enter => match app.confirm_action_menu_selection() {
+                app::ActionMenuOutcome::StartExecution(action) => match app.selected_disk().cloned() {
+                    Some(disk) => UiAction::StartExecution(disk, action),
+                    None => UiAction::None,
+                },
+                app::ActionMenuOutcome::Stayed | app::ActionMenuOutcome::WentBack => UiAction::None,
+            },
             KeyCode::Esc => {
                 app.go_back();
                 UiAction::None
@@ -341,6 +344,18 @@ mod tests {
         }
         match handle_key(&mut app, KeyCode::Enter) {
             UiAction::StartExecution(disk, PendingAction::QuickWipe) => assert_eq!(disk.identifier, "disk4"),
+            other => panic!("acción inesperada: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn enter_on_smart_check_starts_execution_without_confirmation() {
+        let mut app = App::new(true);
+        app.set_disks(vec![make_disk("disk4")], String::new());
+        app.open_disk_actions();
+        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::SmartCheck).unwrap();
+        match handle_key(&mut app, KeyCode::Enter) {
+            UiAction::StartExecution(disk, PendingAction::SmartCheck) => assert_eq!(disk.identifier, "disk4"),
             other => panic!("acción inesperada: {other:?}"),
         }
     }

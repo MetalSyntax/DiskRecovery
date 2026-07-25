@@ -41,6 +41,30 @@ esa verificación puede tardar minutos o colgarse. DiskRecovery en cambio:
   (`/dev/rdiskN`). Esto invalida la tabla de particiones y hace que el
   disco vuelva a aparecer como "sin inicializar", sin necesidad de
   reescribir los 320GB completos.
+- **Chequeo SMART** (solo lectura, no modifica el disco): combina
+  `diskutil info <id>` (que ya incluye `SMART Status: Verified/Failing/Not
+  Supported`) con `smartctl -a /dev/<id>` si tienes instalado
+  [smartmontools](https://www.smartmontools.org/) (`brew install
+  smartmontools`), para ver atributos detallados como
+  `Reallocated_Sector_Ct` (sectores ya reasignados) o
+  `Current_Pending_Sector` (sectores sospechosos pendientes de
+  reasignar). Al ser de solo lectura, esta acción **no pide confirmación**
+  ni identificador del disco: se ejecuta al pulsar Enter sobre ella.
+- **Barrido completo** (`Barrido completo (fuerza reasignación de
+  sectores dañados)`): pone a cero el disco **entero**, sector por sector,
+  usando el mismo mecanismo del wipe rápido pero sin limitarse a
+  cabecera/cola. Forzar una escritura en cada sector hace que, si el
+  firmware del disco encuentra uno que no puede escribir de forma
+  fiable, lo reasigne automáticamente a un sector de repuesto (el
+  "G-list"), **si el disco todavía tiene repuestos disponibles**. Esto
+  **no es una reparación física** ni funciona si ya se agotó la reserva
+  de repuestos o el fallo es mecánico (cabezal, motor); en esos casos
+  ninguna herramienta de software puede arreglarlo. Es una operación
+  larga (proporcional al tamaño completo del disco, no solo ~48MB como el
+  wipe rápido) e igual de irreversible, así que pasa por la misma
+  pantalla de confirmación con el identificador del disco. Recomendado:
+  correr un **chequeo SMART antes y después** para comparar
+  `Reallocated_Sector_Ct` y confirmar si de verdad se reasignó algo.
 - **Confirmación obligatoria**: antes de ejecutar cualquier acción
   destructiva hay que teclear exactamente el identificador del disco
   (ej. `disk4`), no un simple sí/no.
@@ -117,8 +141,8 @@ sudo ./target/release/diskrecovery
 
 1. Selecciona el disco en la lista (busca la insignia `★ TOSHIBA 320GB` si
    es el disco que Disk Utility tarda en mostrar).
-2. Elige una acción: `Formatear como GPT`, `Formatear como MBR` o
-   `Wipe rápido`.
+2. Elige una acción: `Chequeo SMART`, `Formatear como GPT`, `Formatear
+   como MBR`, `Wipe rápido` o `Barrido completo`.
 3. Si formateas, elige el sistema de archivos.
 4. Lee la pantalla de advertencia y teclea el identificador del disco
    (ej. `disk4`) exactamente como se muestra, luego Enter.

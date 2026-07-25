@@ -8,25 +8,31 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionMenuItem {
+    SmartCheck,
     FormatGpt,
     FormatMbr,
     QuickWipe,
+    FullWipe,
     Back,
 }
 
-pub const ACTION_MENU_ITEMS: [ActionMenuItem; 4] = [
+pub const ACTION_MENU_ITEMS: [ActionMenuItem; 6] = [
+    ActionMenuItem::SmartCheck,
     ActionMenuItem::FormatGpt,
     ActionMenuItem::FormatMbr,
     ActionMenuItem::QuickWipe,
+    ActionMenuItem::FullWipe,
     ActionMenuItem::Back,
 ];
 
 impl ActionMenuItem {
     pub fn label(&self) -> &'static str {
         match self {
+            ActionMenuItem::SmartCheck => "Chequeo SMART (solo lectura, no modifica el disco)",
             ActionMenuItem::FormatGpt => "Formatear como GPT",
             ActionMenuItem::FormatMbr => "Formatear como MBR",
             ActionMenuItem::QuickWipe => "Wipe rápido (borra tabla de particiones)",
+            ActionMenuItem::FullWipe => "Barrido completo (fuerza reasignación de sectores dañados)",
             ActionMenuItem::Back => "Volver a la lista de discos",
         }
     }
@@ -39,6 +45,8 @@ pub enum PendingAction {
         format: FormatOption,
     },
     QuickWipe,
+    FullWipe,
+    SmartCheck,
 }
 
 impl PendingAction {
@@ -50,8 +58,32 @@ impl PendingAction {
             PendingAction::QuickWipe => {
                 "Wipe rápido: pone a cero la tabla de particiones (cabecera y respaldo GPT/MBR)".to_string()
             }
+            PendingAction::FullWipe => {
+                "Barrido completo: escribe ceros en TODO el disco para forzar al firmware a reasignar \
+                 sectores dañados a la zona de repuesto (operación larga; no repara sectores si ya no \
+                 quedan repuestos o el fallo es mecánico)."
+                    .to_string()
+            }
+            PendingAction::SmartCheck => {
+                "Chequeo SMART: lee el estado de salud del disco (diskutil + smartctl si está instalado). \
+                 No modifica nada."
+                    .to_string()
+            }
         }
     }
+}
+
+/// Resultado de confirmar una selección en el menú de acciones.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActionMenuOutcome {
+    /// Se quedó en el menú de acciones o pasó a una subpantalla intermedia
+    /// (opciones de formato, confirmación).
+    Stayed,
+    /// El usuario eligió "Volver a la lista de discos".
+    WentBack,
+    /// Acción de solo lectura: se saltó la confirmación y ya está lista
+    /// para ejecutarse en un hilo aparte.
+    StartExecution(PendingAction),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -164,19 +196,22 @@ impl App {
         }
     }
 
-    /// Confirma la selección actual del menú de acciones. Devuelve `true`
-    /// si el usuario decidió volver a la lista de discos.
-    pub fn confirm_action_menu_selection(&mut self) -> bool {
+    /// Confirma la selección actual del menú de acciones.
+    pub fn confirm_action_menu_selection(&mut self) -> ActionMenuOutcome {
         match ACTION_MENU_ITEMS[self.action_menu_index] {
+            ActionMenuItem::SmartCheck => {
+                self.start_executing(PendingAction::SmartCheck);
+                ActionMenuOutcome::StartExecution(PendingAction::SmartCheck)
+            }
             ActionMenuItem::FormatGpt => {
                 self.format_options_index = 0;
                 self.screen = Screen::FormatOptions { scheme: PartitionScheme::Gpt };
-                false
+                ActionMenuOutcome::Stayed
             }
             ActionMenuItem::FormatMbr => {
                 self.format_options_index = 0;
                 self.screen = Screen::FormatOptions { scheme: PartitionScheme::Mbr };
-                false
+                ActionMenuOutcome::Stayed
             }
             ActionMenuItem::QuickWipe => {
                 self.confirmation_input.clear();
@@ -184,11 +219,19 @@ impl App {
                     action: PendingAction::QuickWipe,
                     error: false,
                 };
-                false
+                ActionMenuOutcome::Stayed
+            }
+            ActionMenuItem::FullWipe => {
+                self.confirmation_input.clear();
+                self.screen = Screen::Confirm {
+                    action: PendingAction::FullWipe,
+                    error: false,
+                };
+                ActionMenuOutcome::Stayed
             }
             ActionMenuItem::Back => {
                 self.screen = Screen::DiskList;
-                true
+                ActionMenuOutcome::WentBack
             }
         }
     }
@@ -227,18 +270,26 @@ impl App {
         };
         let identifier = self.selected_disk()?.identifier.clone();
         if confirmation_matches(&self.confirmation_input, &identifier) {
-            let now = Instant::now();
-            self.executing_started_at = Some(now);
-            self.last_progress_at = Some(now);
-            self.progress_stage = "Preparando...".to_string();
-            self.progress_current = 0;
-            self.progress_total = 0;
-            self.screen = Screen::Executing { action: action.clone() };
+            self.start_executing(action.clone());
             Some(action)
         } else {
             self.screen = Screen::Confirm { action, error: true };
             None
         }
+    }
+
+    /// Prepara el estado de progreso/tiempo y pasa a la pantalla de
+    /// ejecución. Compartido por acciones destructivas ya confirmadas
+    /// (`try_confirm`) y por acciones de solo lectura que no requieren
+    /// confirmación (chequeo SMART).
+    fn start_executing(&mut self, action: PendingAction) {
+        let now = Instant::now();
+        self.executing_started_at = Some(now);
+        self.last_progress_at = Some(now);
+        self.progress_stage = "Preparando...".to_string();
+        self.progress_current = 0;
+        self.progress_total = 0;
+        self.screen = Screen::Executing { action };
     }
 
     pub fn go_back(&mut self) {
@@ -247,7 +298,7 @@ impl App {
             Screen::FormatOptions { .. } => Screen::ActionMenu,
             Screen::Confirm { action, .. } => match action {
                 PendingAction::Format { scheme, .. } => Screen::FormatOptions { scheme: *scheme },
-                PendingAction::QuickWipe => Screen::ActionMenu,
+                PendingAction::QuickWipe | PendingAction::FullWipe | PendingAction::SmartCheck => Screen::ActionMenu,
             },
             Screen::Result => Screen::DiskList,
             other => other.clone(),
@@ -301,6 +352,8 @@ pub fn execute_pending_action(
             executor.erase_disk(&disk.identifier, *scheme, *format, &volume_name, progress)
         }
         PendingAction::QuickWipe => executor.quick_wipe(&disk.identifier, disk.size_bytes, progress),
+        PendingAction::FullWipe => executor.full_zero_wipe(&disk.identifier, disk.size_bytes, progress),
+        PendingAction::SmartCheck => executor.smart_check(&disk.identifier),
     }
 }
 
@@ -383,8 +436,8 @@ mod tests {
         app.open_disk_actions();
         assert_eq!(app.screen, Screen::ActionMenu);
         app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::Back).unwrap();
-        let went_back = app.confirm_action_menu_selection();
-        assert!(went_back);
+        let outcome = app.confirm_action_menu_selection();
+        assert_eq!(outcome, ActionMenuOutcome::WentBack);
         assert_eq!(app.screen, Screen::DiskList);
     }
 
@@ -416,6 +469,28 @@ mod tests {
         app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::QuickWipe).unwrap();
         app.confirm_action_menu_selection();
         assert!(matches!(app.screen, Screen::Confirm { action: PendingAction::QuickWipe, .. }));
+    }
+
+    #[test]
+    fn full_wipe_goes_straight_to_confirm() {
+        let mut app = App::new(true);
+        app.set_disks(vec![make_disk("disk4", "TOSHIBA", 320_072_933_376)], String::new());
+        app.open_disk_actions();
+        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::FullWipe).unwrap();
+        app.confirm_action_menu_selection();
+        assert!(matches!(app.screen, Screen::Confirm { action: PendingAction::FullWipe, .. }));
+    }
+
+    #[test]
+    fn smart_check_skips_confirmation_and_starts_executing_immediately() {
+        let mut app = App::new(true);
+        app.set_disks(vec![make_disk("disk4", "TOSHIBA", 320_072_933_376)], String::new());
+        app.open_disk_actions();
+        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::SmartCheck).unwrap();
+        let outcome = app.confirm_action_menu_selection();
+        assert_eq!(outcome, ActionMenuOutcome::StartExecution(PendingAction::SmartCheck));
+        assert!(matches!(app.screen, Screen::Executing { action: PendingAction::SmartCheck }));
+        assert!(app.executing_started_at.is_some());
     }
 
     #[test]
@@ -455,7 +530,8 @@ mod tests {
         let mut app = App::new(true);
         app.set_disks(vec![make_disk("disk4", "TOSHIBA", 320_072_933_376)], String::new());
         app.open_disk_actions();
-        app.confirm_action_menu_selection(); // FormatGpt por defecto (index 0)
+        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::FormatGpt).unwrap();
+        app.confirm_action_menu_selection();
         app.confirm_format_options_selection();
         app.push_confirmation_char('x');
         app.push_confirmation_char('y');
@@ -505,6 +581,27 @@ mod tests {
         let calls = executor.calls();
         assert!(matches!(&calls[0], Call::QuickWipe { identifier, size_bytes }
             if identifier == "disk4" && *size_bytes == 320_072_933_376));
+    }
+
+    #[test]
+    fn execute_pending_action_calls_full_wipe_with_disk_size() {
+        let disk = make_disk("disk4", "TOSHIBA MQ01ABD032", 320_072_933_376);
+        let executor = MockExecutor::new(vec![disk.clone()], "disk0");
+        let output = execute_pending_action(&executor, &disk, &PendingAction::FullWipe, &ProgressSink::none()).unwrap();
+        assert!(output.success);
+        let calls = executor.calls();
+        assert!(matches!(&calls[0], Call::FullWipe { identifier, size_bytes }
+            if identifier == "disk4" && *size_bytes == 320_072_933_376));
+    }
+
+    #[test]
+    fn execute_pending_action_calls_smart_check() {
+        let disk = make_disk("disk4", "TOSHIBA MQ01ABD032", 320_072_933_376);
+        let executor = MockExecutor::new(vec![disk.clone()], "disk0");
+        let output = execute_pending_action(&executor, &disk, &PendingAction::SmartCheck, &ProgressSink::none()).unwrap();
+        assert!(output.success);
+        let calls = executor.calls();
+        assert!(matches!(&calls[0], Call::SmartCheck { identifier } if identifier == "disk4"));
     }
 
     #[test]
