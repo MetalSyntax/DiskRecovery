@@ -47,6 +47,20 @@ esa verificación puede tardar minutos o colgarse. DiskRecovery en cambio:
 - **Modo simulación** (`--dry-run`): recorre toda la interfaz y muestra
   exactamente qué comandos ejecutaría, sin tocar ningún disco real. Ideal
   para practicar antes de usarlo en modo real.
+- **Progreso en tiempo real** durante la ejecución:
+  - **Wipe rápido**: barra de progreso con **porcentaje real** (bytes
+    escritos / bytes totales, calculado escribiendo los ceros nosotros
+    mismos en vez de delegar en `dd`), velocidad en MB/s y **ETA**
+    estimado.
+  - **Formatear (GPT/MBR)**: `diskutil` no expone un porcentaje para
+    `eraseDisk`, así que se muestra un spinner con **tiempo transcurrido**
+    y la etapa actual ("Paso 1/2: Desmontando" → "Paso 2/2: Formateando").
+  - En ambos casos: si pasan más de 5 segundos sin ninguna novedad de
+    progreso, aparece un aviso de **posible estancamiento** (útil
+    justamente para un disco con sectores dañados: la barra se detiene
+    exactamente donde el disco empieza a fallar).
+  - Al terminar, la pantalla de resultado muestra la **duración total**
+    de la operación.
 
 ## Requisitos
 
@@ -115,6 +129,12 @@ memoria en lugar de `diskutil`/`dd`):
   combinación de esquema (GPT/MBR) y sistema de archivos.
 - Cálculo del plan de "wipe rápido" (qué rangos de bytes se ponen a cero),
   incluyendo el caso límite de discos muy pequeños.
+- Que el "wipe rápido" solo ponga a cero cabecera y cola de un archivo de
+  prueba (dejando intacta la zona intermedia), y que el progreso reportado
+  sea monótonamente creciente hasta llegar al 100%.
+- Que el reloj de duración/estancamiento (`executing_started_at`,
+  `last_progress_at`) se inicialice al confirmar una acción y se congele
+  al terminar (éxito o error).
 - Que el disco de arranque del sistema nunca aparezca en la lista
   seleccionable.
 - Que la confirmación exija el identificador exacto del disco (no acepta

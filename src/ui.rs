@@ -2,12 +2,17 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph, Wrap},
+    widgets::{Block, Borders, Gauge, List, ListItem, Paragraph, Wrap},
     Frame,
 };
+use std::time::Duration;
 
 use crate::app::{App, Screen, ACTION_MENU_ITEMS};
 use crate::disk::{human_size_gb, looks_like_target_toshiba, DiskInfo};
+
+/// Tras cuántos segundos sin novedades de progreso avisamos de un posible
+/// estancamiento (disco lento/con sectores dañados que no responde).
+const STALL_WARNING_SECS: u64 = 5;
 
 const ACCENT: Color = Color::Cyan;
 const DANGER: Color = Color::Red;
@@ -29,7 +34,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         Screen::ActionMenu => draw_action_menu(frame, chunks[1], app),
         Screen::FormatOptions { scheme } => draw_format_options(frame, chunks[1], app, *scheme),
         Screen::Confirm { action, error } => draw_confirm(frame, chunks[1], app, action, *error),
-        Screen::Executing { action } => draw_executing(frame, chunks[1], action),
+        Screen::Executing { action } => draw_executing(frame, chunks[1], app, action),
         Screen::Result => draw_result(frame, chunks[1], app),
         Screen::FatalError(message) => draw_fatal_error(frame, chunks[1], message),
     }
@@ -205,26 +210,118 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App, action: &crate::app::P
     frame.render_widget(p, area);
 }
 
-fn draw_executing(frame: &mut Frame, area: Rect, action: &crate::app::PendingAction) {
-    let text = vec![
+fn draw_executing(frame: &mut Frame, area: Rect, app: &App, action: &crate::app::PendingAction) {
+    let elapsed = app.executing_started_at.map(|t| t.elapsed()).unwrap_or_default();
+    let stale = app
+        .last_progress_at
+        .map(|t| t.elapsed() > Duration::from_secs(STALL_WARNING_SECS))
+        .unwrap_or(false);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(3), Constraint::Min(3)])
+        .split(area);
+
+    if app.progress_total > 0 {
+        let percent = ((app.progress_current as f64 / app.progress_total as f64) * 100.0).clamp(0.0, 100.0) as u16;
+        let elapsed_secs = elapsed.as_secs_f64().max(0.001);
+        let bytes_per_sec = app.progress_current as f64 / elapsed_secs;
+        let remaining_bytes = app.progress_total.saturating_sub(app.progress_current) as f64;
+        let eta = if bytes_per_sec > 1.0 {
+            format_duration_secs(remaining_bytes / bytes_per_sec)
+        } else {
+            "calculando...".to_string()
+        };
+        let label = format!(
+            "{percent}% · {:.1}/{:.1} MB · {:.2} MB/s · restante ~{eta}",
+            app.progress_current as f64 / 1_000_000.0,
+            app.progress_total as f64 / 1_000_000.0,
+            bytes_per_sec / 1_000_000.0,
+        );
+        let gauge = Gauge::default()
+            .block(title_block("Progreso"))
+            .gauge_style(Style::default().fg(if stale { DANGER } else { ACCENT }))
+            .label(label)
+            .percent(percent);
+        frame.render_widget(gauge, chunks[0]);
+    } else {
+        let spinner = spinner_frame(elapsed);
+        let line = Line::from(vec![
+            Span::styled(format!("{spinner} "), Style::default().fg(ACCENT)),
+            Span::styled(
+                format!("transcurrido {}", format_duration_secs(elapsed.as_secs_f64())),
+                Style::default().fg(MUTED),
+            ),
+        ]);
+        let p = Paragraph::new(line).block(title_block("Progreso"));
+        frame.render_widget(p, chunks[0]);
+    }
+
+    let mut lines = vec![
         Line::from(""),
-        Line::from(Span::styled(action.description(), Style::default().fg(WARN))),
+        Line::from(Span::styled(action.description(), Style::default().fg(Color::White))),
         Line::from(""),
-        Line::from(Span::styled("Ejecutando... no desconectes el disco.", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(app.progress_stage.clone(), Style::default().fg(WARN))),
+        Line::from(""),
+        Line::from(Span::styled("No desconectes el disco.", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))),
     ];
-    let p = Paragraph::new(text).alignment(Alignment::Center).block(title_block("Procesando"));
-    frame.render_widget(p, area);
+    if app.progress_total == 0 {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "El formateo no reporta avance por bytes: normalmente tarda segundos, no minutos, sin importar el tamaño del disco.",
+            Style::default().fg(MUTED),
+        )));
+    }
+    if stale {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            format!(
+                "⚠ Sin novedades hace {}s: el disco podría tener sectores dañados o estar respondiendo muy lento.",
+                app.last_progress_at.map(|t| t.elapsed().as_secs()).unwrap_or(0)
+            ),
+            Style::default().fg(DANGER).add_modifier(Modifier::BOLD),
+        )));
+    }
+
+    let p = Paragraph::new(lines).wrap(Wrap { trim: false }).block(title_block("Detalle"));
+    frame.render_widget(p, chunks[1]);
+}
+
+fn spinner_frame(elapsed: Duration) -> char {
+    const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+    let idx = ((elapsed.as_millis() / 100) as usize) % FRAMES.len();
+    FRAMES[idx]
+}
+
+fn format_duration_secs(secs: f64) -> String {
+    if !secs.is_finite() || secs < 0.0 {
+        return "?".to_string();
+    }
+    let total = secs.round() as u64;
+    if total < 60 {
+        format!("{total}s")
+    } else {
+        format!("{}m{:02}s", total / 60, total % 60)
+    }
 }
 
 fn draw_result(frame: &mut Frame, area: Rect, app: &App) {
+    let duration_line = app
+        .last_duration
+        .map(|d| format!("Duración: {}\n\n", format_duration_secs(d.as_secs_f64())))
+        .unwrap_or_default();
     let (title, color, body) = if let Some(output) = &app.last_output {
         if output.success {
-            ("Éxito".to_string(), OK, format!("{}\n\n{}", output.command_line, output.stdout))
+            ("Éxito".to_string(), OK, format!("{duration_line}{}\n\n{}", output.command_line, output.stdout))
         } else {
-            ("Falló el comando".to_string(), DANGER, format!("{}\n\n{}\n{}", output.command_line, output.stdout, output.stderr))
+            (
+                "Falló el comando".to_string(),
+                DANGER,
+                format!("{duration_line}{}\n\n{}\n{}", output.command_line, output.stdout, output.stderr),
+            )
         }
     } else if let Some(err) = &app.last_error {
-        ("Error".to_string(), DANGER, err.clone())
+        ("Error".to_string(), DANGER, format!("{duration_line}{err}"))
     } else {
         ("Sin resultado".to_string(), MUTED, String::new())
     };

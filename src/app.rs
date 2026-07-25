@@ -1,7 +1,10 @@
 use crate::disk::DiskInfo;
-use crate::executor::{formats_for_scheme, CommandOutput, DiskExecutor, FormatOption, PartitionScheme};
+use crate::executor::{
+    formats_for_scheme, CommandOutput, DiskExecutor, FormatOption, PartitionScheme, ProgressSink, ProgressUpdate,
+};
 use crate::safety::{confirmation_matches, filter_selectable_disks};
 use anyhow::Result;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionMenuItem {
@@ -73,8 +76,19 @@ pub struct App {
     pub confirmation_input: String,
     pub last_output: Option<CommandOutput>,
     pub last_error: Option<String>,
+    pub last_duration: Option<Duration>,
     pub should_quit: bool,
     pub dry_run: bool,
+    /// Momento en que empezó a ejecutarse la acción pendiente actual (para
+    /// calcular tiempo transcurrido / ETA en la pantalla de progreso).
+    pub executing_started_at: Option<Instant>,
+    /// Última vez que llegó una actualización de progreso: permite
+    /// detectar "estancamiento" (el disco no responde) sin importar si el
+    /// progreso es determinado (bytes) o indeterminado (por etapas).
+    pub last_progress_at: Option<Instant>,
+    pub progress_stage: String,
+    pub progress_current: u64,
+    pub progress_total: u64,
 }
 
 impl App {
@@ -89,8 +103,14 @@ impl App {
             confirmation_input: String::new(),
             last_output: None,
             last_error: None,
+            last_duration: None,
             should_quit: false,
             dry_run,
+            executing_started_at: None,
+            last_progress_at: None,
+            progress_stage: String::new(),
+            progress_current: 0,
+            progress_total: 0,
         }
     }
 
@@ -207,6 +227,12 @@ impl App {
         };
         let identifier = self.selected_disk()?.identifier.clone();
         if confirmation_matches(&self.confirmation_input, &identifier) {
+            let now = Instant::now();
+            self.executing_started_at = Some(now);
+            self.last_progress_at = Some(now);
+            self.progress_stage = "Preparando...".to_string();
+            self.progress_current = 0;
+            self.progress_total = 0;
             self.screen = Screen::Executing { action: action.clone() };
             Some(action)
         } else {
@@ -228,13 +254,22 @@ impl App {
         };
     }
 
+    pub fn update_progress(&mut self, update: ProgressUpdate) {
+        self.progress_stage = update.stage;
+        self.progress_current = update.current;
+        self.progress_total = update.total;
+        self.last_progress_at = Some(Instant::now());
+    }
+
     pub fn complete_execution(&mut self, output: CommandOutput) {
+        self.last_duration = self.executing_started_at.map(|t| t.elapsed());
         self.last_error = None;
         self.last_output = Some(output);
         self.screen = Screen::Result;
     }
 
     pub fn fail_execution(&mut self, error: String) {
+        self.last_duration = self.executing_started_at.map(|t| t.elapsed());
         self.last_output = None;
         self.last_error = Some(error);
         self.screen = Screen::Result;
@@ -258,13 +293,14 @@ pub fn execute_pending_action(
     executor: &dyn DiskExecutor,
     disk: &DiskInfo,
     action: &PendingAction,
+    progress: &ProgressSink,
 ) -> Result<CommandOutput> {
     match action {
         PendingAction::Format { scheme, format } => {
             let volume_name = default_volume_name(disk);
-            executor.erase_disk(&disk.identifier, *scheme, *format, &volume_name)
+            executor.erase_disk(&disk.identifier, *scheme, *format, &volume_name, progress)
         }
-        PendingAction::QuickWipe => executor.quick_wipe(&disk.identifier, disk.size_bytes),
+        PendingAction::QuickWipe => executor.quick_wipe(&disk.identifier, disk.size_bytes, progress),
     }
 }
 
@@ -447,7 +483,7 @@ mod tests {
             scheme: PartitionScheme::Gpt,
             format: FormatOption::ExFat,
         };
-        let output = execute_pending_action(&executor, &disk, &action).unwrap();
+        let output = execute_pending_action(&executor, &disk, &action, &ProgressSink::none()).unwrap();
         assert!(output.success);
         let calls = executor.calls();
         assert!(matches!(
@@ -464,11 +500,61 @@ mod tests {
     fn execute_pending_action_calls_quick_wipe_with_disk_size() {
         let disk = make_disk("disk4", "TOSHIBA MQ01ABD032", 320_072_933_376);
         let executor = MockExecutor::new(vec![disk.clone()], "disk0");
-        let output = execute_pending_action(&executor, &disk, &PendingAction::QuickWipe).unwrap();
+        let output = execute_pending_action(&executor, &disk, &PendingAction::QuickWipe, &ProgressSink::none()).unwrap();
         assert!(output.success);
         let calls = executor.calls();
         assert!(matches!(&calls[0], Call::QuickWipe { identifier, size_bytes }
             if identifier == "disk4" && *size_bytes == 320_072_933_376));
+    }
+
+    #[test]
+    fn update_progress_sets_stage_bytes_and_timestamp() {
+        let mut app = App::new(true);
+        app.executing_started_at = Some(Instant::now());
+        app.update_progress(ProgressUpdate {
+            stage: "Probando".to_string(),
+            current: 10,
+            total: 100,
+        });
+        assert_eq!(app.progress_stage, "Probando");
+        assert_eq!(app.progress_current, 10);
+        assert_eq!(app.progress_total, 100);
+        assert!(app.last_progress_at.is_some());
+    }
+
+    #[test]
+    fn complete_execution_records_elapsed_duration() {
+        let mut app = App::new(true);
+        app.executing_started_at = Some(Instant::now());
+        app.complete_execution(CommandOutput::default());
+        assert!(app.last_duration.is_some());
+        assert!(matches!(app.screen, Screen::Result));
+    }
+
+    #[test]
+    fn fail_execution_also_records_elapsed_duration() {
+        let mut app = App::new(true);
+        app.executing_started_at = Some(Instant::now());
+        app.fail_execution("boom".to_string());
+        assert!(app.last_duration.is_some());
+        assert_eq!(app.last_error.as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn confirming_action_resets_progress_state_and_starts_timer() {
+        let mut app = App::new(true);
+        app.set_disks(vec![make_disk("disk4", "TOSHIBA", 320_072_933_376)], String::new());
+        app.open_disk_actions();
+        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::QuickWipe).unwrap();
+        app.confirm_action_menu_selection();
+        for c in "disk4".chars() {
+            app.push_confirmation_char(c);
+        }
+        app.try_confirm();
+        assert!(app.executing_started_at.is_some());
+        assert!(app.last_progress_at.is_some());
+        assert_eq!(app.progress_current, 0);
+        assert_eq!(app.progress_total, 0);
     }
 
     #[test]

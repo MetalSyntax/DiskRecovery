@@ -1,12 +1,18 @@
 use crate::disk::{parse_disk_info, parse_disk_list, DiskInfo};
 use anyhow::{anyhow, Context, Result};
+use std::fs::{File, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
 use std::process::Command;
+use std::sync::mpsc::Sender;
 
 const MIB: u64 = 1024 * 1024;
 /// Cubre el MBR protector + cabecera GPT primaria + hasta 128 entradas de partición.
 const HEAD_WIPE_MIB: u64 = 40;
 /// Cubre la cabecera GPT de respaldo al final del disco.
 const TAIL_WIPE_MIB: u64 = 8;
+/// Tamaño de cada escritura de ceros: suficientemente grande para no ser
+/// lento, suficientemente pequeño para reportar progreso con granularidad.
+const CHUNK_BYTES: u64 = MIB;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartitionScheme {
@@ -77,6 +83,46 @@ pub struct CommandOutput {
     pub stderr: String,
 }
 
+/// Aviso de progreso emitido durante una operación larga. `total == 0`
+/// significa "indeterminado" (no hay una magnitud de bytes que reportar,
+/// p.ej. mientras `diskutil` formatea): la UI debe mostrar un spinner con
+/// el tiempo transcurrido en vez de una barra con porcentaje.
+#[derive(Debug, Clone)]
+pub struct ProgressUpdate {
+    pub stage: String,
+    pub current: u64,
+    pub total: u64,
+}
+
+/// Extremo emisor de progreso. Envolver el `Sender` permite pasar
+/// `ProgressSink::none()` en pruebas o llamadas que no necesitan reportar
+/// nada, sin tener que ramificar la lógica de negocio con `Option`.
+#[derive(Clone, Default)]
+pub struct ProgressSink(Option<Sender<ProgressUpdate>>);
+
+impl ProgressSink {
+    pub fn new(sender: Sender<ProgressUpdate>) -> Self {
+        ProgressSink(Some(sender))
+    }
+
+    /// Sumidero que descarta el progreso: útil en pruebas o llamadas que no
+    /// necesitan reportar nada a una UI.
+    #[allow(dead_code)]
+    pub fn none() -> Self {
+        ProgressSink(None)
+    }
+
+    pub fn report(&self, stage: impl Into<String>, current: u64, total: u64) {
+        if let Some(tx) = &self.0 {
+            let _ = tx.send(ProgressUpdate {
+                stage: stage.into(),
+                current,
+                total,
+            });
+        }
+    }
+}
+
 /// Plan de "wipe rápido": qué rangos de bytes poner a cero para invalidar
 /// la tabla de particiones sin reescribir el disco completo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +130,12 @@ pub struct QuickWipePlan {
     pub head_mib: u64,
     pub tail_seek_mib: u64,
     pub tail_mib: u64,
+}
+
+impl QuickWipePlan {
+    pub fn total_bytes(&self) -> u64 {
+        (self.head_mib + self.tail_mib) * MIB
+    }
 }
 
 pub fn compute_quick_wipe_plan(size_bytes: u64) -> QuickWipePlan {
@@ -126,24 +178,54 @@ pub fn build_erase_disk_args(
     ]
 }
 
-pub fn build_quick_wipe_dd_args(identifier: &str, plan: QuickWipePlan) -> Vec<Vec<String>> {
-    let raw = raw_device_path(identifier);
-    let mut calls = vec![vec![
-        "if=/dev/zero".to_string(),
-        format!("of={raw}"),
-        "bs=1m".to_string(),
-        format!("count={}", plan.head_mib),
-    ]];
+/// Pone a cero cabecera y (si aplica) cola del disco/archivo en `path`,
+/// reportando progreso real en bytes a través de `progress`. Separada de
+/// `RealExecutor::quick_wipe` para poder probarla contra un archivo común
+/// en vez de un dispositivo de bloque real.
+pub fn write_zero_regions(path: &str, plan: QuickWipePlan, progress: &ProgressSink) -> Result<u64> {
+    let total = plan.total_bytes();
+    let mut file = OpenOptions::new()
+        .write(true)
+        .open(path)
+        .with_context(|| format!("no se pudo abrir {path} para escritura (¿faltan privilegios de root? usa sudo)"))?;
+
+    let chunk = vec![0u8; CHUNK_BYTES as usize];
+    let mut done: u64 = 0;
+
+    let head_stage = "Borrando cabecera (MBR protector + GPT primario)";
+    progress.report(head_stage, done, total);
+    write_zero_span(&mut file, plan.head_mib * MIB, &chunk, &mut done, total, head_stage, progress)?;
+
     if plan.tail_mib > 0 {
-        calls.push(vec![
-            "if=/dev/zero".to_string(),
-            format!("of={raw}"),
-            "bs=1m".to_string(),
-            format!("seek={}", plan.tail_seek_mib),
-            format!("count={}", plan.tail_mib),
-        ]);
+        file.seek(SeekFrom::Start(plan.tail_seek_mib * MIB))
+            .with_context(|| format!("no se pudo posicionar al final de {path}"))?;
+        let tail_stage = "Borrando respaldo de la tabla de particiones (final del disco)";
+        progress.report(tail_stage, done, total);
+        write_zero_span(&mut file, plan.tail_mib * MIB, &chunk, &mut done, total, tail_stage, progress)?;
     }
-    calls
+
+    file.sync_all().ok();
+    progress.report("Wipe completado", total, total);
+    Ok(total)
+}
+
+fn write_zero_span(
+    file: &mut File,
+    mut remaining: u64,
+    chunk: &[u8],
+    done: &mut u64,
+    total: u64,
+    stage: &str,
+    progress: &ProgressSink,
+) -> Result<()> {
+    while remaining > 0 {
+        let n = remaining.min(chunk.len() as u64) as usize;
+        file.write_all(&chunk[..n]).context("error escribiendo ceros en el disco")?;
+        remaining -= n as u64;
+        *done += n as u64;
+        progress.report(stage, *done, total);
+    }
+    Ok(())
 }
 
 pub trait DiskExecutor {
@@ -156,8 +238,9 @@ pub trait DiskExecutor {
         scheme: PartitionScheme,
         format: FormatOption,
         volume_name: &str,
+        progress: &ProgressSink,
     ) -> Result<CommandOutput>;
-    fn quick_wipe(&self, identifier: &str, size_bytes: u64) -> Result<CommandOutput>;
+    fn quick_wipe(&self, identifier: &str, size_bytes: u64, progress: &ProgressSink) -> Result<CommandOutput>;
 }
 
 pub struct RealExecutor {
@@ -244,37 +327,48 @@ impl DiskExecutor for RealExecutor {
         scheme: PartitionScheme,
         format: FormatOption,
         volume_name: &str,
+        progress: &ProgressSink,
     ) -> Result<CommandOutput> {
+        // diskutil no expone un porcentaje de avance para eraseDisk, así que
+        // reportamos progreso "indeterminado" (total = 0) por etapas: la UI
+        // muestra un spinner + tiempo transcurrido en vez de una barra falsa.
+        progress.report("Paso 1/2: Desmontando disco", 0, 0);
         self.unmount_disk(identifier)?;
-        self.run(
-            "diskutil",
-            &build_erase_disk_args(scheme, format, volume_name, identifier),
-        )
+
+        progress.report(
+            format!("Paso 2/2: Formateando como {} ({})", scheme.label(), format.diskutil_name()),
+            0,
+            0,
+        );
+        let result = self.run("diskutil", &build_erase_disk_args(scheme, format, volume_name, identifier))?;
+        progress.report("Formateo completado", 0, 0);
+        Ok(result)
     }
 
-    fn quick_wipe(&self, identifier: &str, size_bytes: u64) -> Result<CommandOutput> {
+    fn quick_wipe(&self, identifier: &str, size_bytes: u64, progress: &ProgressSink) -> Result<CommandOutput> {
         self.unmount_disk(identifier)?;
         let plan = compute_quick_wipe_plan(size_bytes);
-        let mut combined = CommandOutput {
-            success: true,
-            command_line: String::new(),
-            stdout: String::new(),
-            stderr: String::new(),
-        };
-        for args in build_quick_wipe_dd_args(identifier, plan) {
-            let result = self.run("dd", &args)?;
-            combined.success &= result.success;
-            combined.command_line.push_str(&result.command_line);
-            combined.command_line.push('\n');
-            combined.stdout.push_str(&result.stdout);
-            combined.stdout.push('\n');
-            combined.stderr.push_str(&result.stderr);
-            combined.stderr.push('\n');
-            if !result.success {
-                break;
-            }
+        let raw = raw_device_path(identifier);
+
+        if self.dry_run {
+            progress.report("Simulación: wipe completado", plan.total_bytes(), plan.total_bytes());
+            return Ok(CommandOutput {
+                success: true,
+                command_line: format!("[SIMULACIÓN] escribiría {} bytes de ceros en {raw}", plan.total_bytes()),
+                stdout: "No se ejecutó ninguna escritura real (--dry-run).".to_string(),
+                stderr: String::new(),
+            });
         }
-        Ok(combined)
+
+        let total = write_zero_regions(&raw, plan, progress)?;
+        Ok(CommandOutput {
+            success: true,
+            command_line: format!("escribir ceros -> {raw}"),
+            stdout: format!(
+                "Se escribieron {total} bytes de ceros en {raw} (cabecera + respaldo de la tabla de particiones)."
+            ),
+            stderr: String::new(),
+        })
     }
 }
 
@@ -360,6 +454,7 @@ pub mod testing {
             scheme: PartitionScheme,
             format: FormatOption,
             volume_name: &str,
+            _progress: &ProgressSink,
         ) -> Result<CommandOutput> {
             self.calls.borrow_mut().push(Call::EraseDisk {
                 identifier: identifier.to_string(),
@@ -383,7 +478,7 @@ pub mod testing {
             })
         }
 
-        fn quick_wipe(&self, identifier: &str, size_bytes: u64) -> Result<CommandOutput> {
+        fn quick_wipe(&self, identifier: &str, size_bytes: u64, _progress: &ProgressSink) -> Result<CommandOutput> {
             self.calls.borrow_mut().push(Call::QuickWipe {
                 identifier: identifier.to_string(),
                 size_bytes,
@@ -409,6 +504,8 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+    use std::sync::mpsc::channel;
 
     #[test]
     fn erase_disk_args_for_gpt_exfat() {
@@ -445,6 +542,7 @@ mod tests {
         let size_mib = 320_072_933_376 / MIB;
         assert_eq!(plan.tail_seek_mib, size_mib - TAIL_WIPE_MIB);
         assert!(plan.tail_seek_mib > plan.head_mib);
+        assert_eq!(plan.total_bytes(), (HEAD_WIPE_MIB + TAIL_WIPE_MIB) * MIB);
     }
 
     #[test]
@@ -454,28 +552,34 @@ mod tests {
         assert_eq!(plan.head_mib, 10);
         assert_eq!(plan.tail_mib, 0);
         assert_eq!(plan.tail_seek_mib, 0);
-    }
-
-    #[test]
-    fn quick_wipe_dd_args_produce_two_calls_for_normal_disk() {
-        let plan = compute_quick_wipe_plan(320_072_933_376);
-        let calls = build_quick_wipe_dd_args("disk4", plan);
-        assert_eq!(calls.len(), 2);
-        assert!(calls[0].contains(&"of=/dev/rdisk4".to_string()));
-        assert!(calls[0].contains(&format!("count={HEAD_WIPE_MIB}")));
-        assert!(calls[1].iter().any(|a| a.starts_with("seek=")));
-    }
-
-    #[test]
-    fn quick_wipe_dd_args_single_call_for_tiny_disk() {
-        let plan = compute_quick_wipe_plan(5 * MIB);
-        let calls = build_quick_wipe_dd_args("disk9", plan);
-        assert_eq!(calls.len(), 1);
+        assert_eq!(plan.total_bytes(), 10 * MIB);
     }
 
     #[test]
     fn raw_device_path_prefixes_r() {
         assert_eq!(raw_device_path("disk4"), "/dev/rdisk4");
+    }
+
+    #[test]
+    fn dry_run_executor_does_not_touch_real_commands() {
+        let executor = RealExecutor::new(true);
+        let result = executor
+            .erase_disk("disk99", PartitionScheme::Gpt, FormatOption::ExFat, "TEST", &ProgressSink::none())
+            .unwrap();
+        assert!(result.success);
+        assert!(result.stdout.contains("SIMULACIÓN"));
+    }
+
+    #[test]
+    fn dry_run_quick_wipe_reports_instant_completion_without_touching_disk() {
+        let executor = RealExecutor::new(true);
+        let (tx, rx) = channel();
+        let sink = ProgressSink::new(tx);
+        let result = executor.quick_wipe("disk99", 320_072_933_376, &sink).unwrap();
+        assert!(result.success);
+        let updates: Vec<_> = rx.try_iter().collect();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].current, updates[0].total);
     }
 
     #[test]
@@ -487,13 +591,58 @@ mod tests {
         assert!(matches!(&calls[0], Call::UnmountDisk(id) if id == "disk4"));
     }
 
+    /// Zonas de un disco de 100MiB simuladas con un archivo normal: la
+    /// cabecera y la cola deben quedar a cero; el medio, intacto.
     #[test]
-    fn dry_run_executor_does_not_touch_real_commands() {
-        let executor = RealExecutor::new(true);
-        let result = executor
-            .erase_disk("disk99", PartitionScheme::Gpt, FormatOption::ExFat, "TEST")
-            .unwrap();
-        assert!(result.success);
-        assert!(result.stdout.contains("SIMULACIÓN"));
+    fn write_zero_regions_only_touches_head_and_tail() {
+        let size_mib = 100u64;
+        let pattern = vec![0xABu8; (size_mib * MIB) as usize];
+
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        tmp.write_all(&pattern).unwrap();
+        tmp.flush().unwrap();
+        let path = tmp.path().to_str().unwrap().to_string();
+
+        let plan = compute_quick_wipe_plan(size_mib * MIB);
+        let (tx, rx) = channel();
+        let sink = ProgressSink::new(tx);
+        let total = write_zero_regions(&path, plan, &sink).unwrap();
+        assert_eq!(total, plan.total_bytes());
+
+        let mut buf = Vec::new();
+        File::open(&path).unwrap().read_to_end(&mut buf).unwrap();
+
+        let head_end = (plan.head_mib * MIB) as usize;
+        assert!(buf[0..head_end].iter().all(|b| *b == 0), "la cabecera debe quedar a cero");
+
+        let middle = head_end + 10;
+        assert_eq!(buf[middle], 0xAB, "el medio del disco no debe tocarse");
+
+        let tail_start = (plan.tail_seek_mib * MIB) as usize;
+        assert!(buf[tail_start..].iter().all(|b| *b == 0), "la cola (respaldo GPT) debe quedar a cero");
+
+        let updates: Vec<_> = rx.try_iter().collect();
+        assert!(!updates.is_empty());
+        assert!(updates.windows(2).all(|w| w[0].current <= w[1].current), "el progreso no debe retroceder");
+        assert_eq!(updates.last().unwrap().current, plan.total_bytes());
+        assert_eq!(updates.last().unwrap().total, plan.total_bytes());
+    }
+
+    #[test]
+    fn write_zero_regions_reports_stage_labels_for_head_and_tail() {
+        let size_mib = 100u64;
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        tmp.write_all(&vec![0u8; (size_mib * MIB) as usize]).unwrap();
+        tmp.flush().unwrap();
+        let path = tmp.path().to_str().unwrap().to_string();
+
+        let plan = compute_quick_wipe_plan(size_mib * MIB);
+        let (tx, rx) = channel();
+        let sink = ProgressSink::new(tx);
+        write_zero_regions(&path, plan, &sink).unwrap();
+
+        let updates: Vec<_> = rx.try_iter().collect();
+        assert!(updates.iter().any(|u| u.stage.contains("cabecera")));
+        assert!(updates.iter().any(|u| u.stage.contains("respaldo")));
     }
 }

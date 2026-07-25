@@ -13,7 +13,7 @@ use crossterm::{
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use disk::DiskInfo;
-use executor::{CommandOutput, DiskExecutor, RealExecutor};
+use executor::{CommandOutput, DiskExecutor, ProgressSink, ProgressUpdate, RealExecutor};
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::io;
 use std::sync::mpsc::{channel, Receiver};
@@ -76,8 +76,9 @@ fn main() -> Result<()> {
     let mut app = App::new(cli.dry_run);
     let mut loading_rx = spawn_loading(Arc::clone(&executor));
     let mut exec_rx: Option<Receiver<ExecResult>> = None;
+    let mut progress_rx: Option<Receiver<ProgressUpdate>> = None;
 
-    let result = run_loop(&mut terminal, &mut app, &executor, &mut loading_rx, &mut exec_rx);
+    let result = run_loop(&mut terminal, &mut app, &executor, &mut loading_rx, &mut exec_rx, &mut progress_rx);
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)?;
@@ -106,16 +107,18 @@ fn spawn_execution(
     executor: Arc<dyn DiskExecutor + Send + Sync>,
     disk: DiskInfo,
     action: PendingAction,
-) -> Receiver<ExecResult> {
+) -> (Receiver<ExecResult>, Receiver<ProgressUpdate>) {
     let (tx, rx) = channel();
+    let (progress_tx, progress_rx) = channel();
     thread::spawn(move || {
-        let result = app::execute_pending_action(executor.as_ref(), &disk, &action);
+        let sink = ProgressSink::new(progress_tx);
+        let result = app::execute_pending_action(executor.as_ref(), &disk, &action, &sink);
         let _ = tx.send(match result {
             Ok(output) => ExecResult::Ok(output),
             Err(e) => ExecResult::Err(e.to_string()),
         });
     });
-    rx
+    (rx, progress_rx)
 }
 
 fn run_loop(
@@ -124,12 +127,19 @@ fn run_loop(
     executor: &Arc<dyn DiskExecutor + Send + Sync>,
     loading_rx: &mut Receiver<LoadResult>,
     exec_rx: &mut Option<Receiver<ExecResult>>,
+    progress_rx: &mut Option<Receiver<ProgressUpdate>>,
 ) -> Result<()> {
     loop {
         if let Ok(msg) = loading_rx.try_recv() {
             match msg {
                 LoadResult::Ok(disks, boot) => app.set_disks(disks, boot),
                 LoadResult::Err(e) => app.fail_loading(e),
+            }
+        }
+
+        if let Some(rx) = progress_rx.as_ref() {
+            while let Ok(update) = rx.try_recv() {
+                app.update_progress(update);
             }
         }
 
@@ -140,6 +150,7 @@ fn run_loop(
                     ExecResult::Err(e) => app.fail_execution(e),
                 }
                 *exec_rx = None;
+                *progress_rx = None;
             }
         }
 
@@ -162,7 +173,9 @@ fn run_loop(
                         *loading_rx = spawn_loading(Arc::clone(executor));
                     }
                     UiAction::StartExecution(disk, action) => {
-                        *exec_rx = Some(spawn_execution(Arc::clone(executor), disk, action));
+                        let (rx, prx) = spawn_execution(Arc::clone(executor), disk, action);
+                        *exec_rx = Some(rx);
+                        *progress_rx = Some(prx);
                     }
                 }
             }
