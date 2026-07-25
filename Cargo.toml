@@ -1,0 +1,21 @@
+[package]
+name = "diskrecovery"
+version = "0.1.0"
+edition = "2021"
+description = "TUI de recuperación y formateo de bajo nivel para discos en macOS"
+license = "MIT"
+
+[[bin]]
+name = "diskrecovery"
+path = "src/main.rs"
+
+[dependencies]
+ratatui = "0.29"
+crossterm = "0.28"
+serde = { version = "1", features = ["derive"] }
+plist = "1"
+anyhow = "1"
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]

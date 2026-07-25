@@ -1,0 +1,147 @@
+# DiskRecovery
+
+TUI de recuperación y formateo de bajo nivel de discos para macOS, escrita en
+Rust (`ratatui` + `crossterm`). Pensada para el caso de un disco externo
+(p. ej. un Toshiba de 320GB con sectores lentos/dañados) que **Disk
+Utility.app tarda mucho o se queda colgado** intentando montarlo o
+verificarlo antes de mostrarlo.
+
+> ⚠️ **Esta herramienta formatea y borra discos a bajo nivel.**
+> Formatear (GPT/MBR) y el "wipe rápido" son **operaciones irreversibles**:
+> se pierden todos los datos del disco elegido. Úsala con cuidado y
+> verifica siempre el identificador del disco antes de confirmar.
+
+## Por qué no usa Disk Utility por debajo
+
+Disk Utility (y el `diskutil` "amigable" que usa Finder) intenta montar y a
+veces verificar el sistema de archivos existente antes de mostrar el disco.
+Si el disco tiene sectores defectuosos o una tabla de particiones dañada,
+esa verificación puede tardar minutos o colgarse. DiskRecovery en cambio:
+
+- Enumera discos con `diskutil list -plist` (solo lista identificadores,
+  no monta nada).
+- Pide los metadatos de cada disco con `diskutil info -plist <id>`
+  (fabricante, tamaño, bus, esquema de particiones) sin forzar montaje.
+- Identifica automáticamente con una insignia `★ TOSHIBA 320GB` cualquier
+  disco cuyo nombre de medio contenga "TOSHIBA" y cuyo tamaño esté en el
+  rango de 300–340 GB (los fabricantes redondean el tamaño distinto a como
+  lo hace macOS).
+
+## Funcionalidad
+
+- **Lista de discos** con flechas ↑/↓, mostrando identificador, fabricante,
+  tamaño, bus (USB/SATA/...) y esquema de particiones actual.
+- El **disco de arranque del sistema queda siempre oculto** (no puede
+  seleccionarse ni borrarse por accidente).
+- **Formatear como GPT** o **MBR**, eligiendo sistema de archivos
+  (ExFAT, MS-DOS FAT32, o Mac OS Extended Journaled solo para GPT).
+- **Wipe rápido**: pone a cero los primeros ~40MB (MBR protector + cabecera
+  GPT primaria + tabla de particiones) y los últimos ~8MB (cabecera GPT de
+  respaldo) del disco, usando `dd` sobre el dispositivo crudo
+  (`/dev/rdiskN`). Esto invalida la tabla de particiones y hace que el
+  disco vuelva a aparecer como "sin inicializar", sin necesidad de
+  reescribir los 320GB completos.
+- **Confirmación obligatoria**: antes de ejecutar cualquier acción
+  destructiva hay que teclear exactamente el identificador del disco
+  (ej. `disk4`), no un simple sí/no.
+- **Modo simulación** (`--dry-run`): recorre toda la interfaz y muestra
+  exactamente qué comandos ejecutaría, sin tocar ningún disco real. Ideal
+  para practicar antes de usarlo en modo real.
+
+## Requisitos
+
+- macOS (usa `diskutil`, `dd` y `/dev/rdiskN`, específicos de macOS/BSD).
+- [Rust](https://rustup.rs/) (edición 2021 o superior).
+- Privilegios de administrador (`sudo`) para el modo real: escribir en
+  `/dev/rdiskN` y ejecutar `diskutil eraseDisk` sobre discos internos
+  requiere root.
+
+## Compilar
+
+```sh
+cargo build --release
+```
+
+El binario queda en `target/release/diskrecovery`.
+
+## Uso
+
+Explorar la interfaz sin riesgo (no ejecuta ningún comando real):
+
+```sh
+./target/release/diskrecovery --dry-run
+```
+
+Uso real (formatear / hacer wipe de verdad):
+
+```sh
+sudo ./target/release/diskrecovery
+```
+
+### Controles
+
+| Tecla       | Acción                                              |
+|-------------|------------------------------------------------------|
+| ↑ / ↓       | Mover selección                                       |
+| Enter       | Elegir / confirmar                                    |
+| Esc         | Volver a la pantalla anterior                         |
+| r           | Refrescar la lista de discos (pantalla de lista)      |
+| q           | Salir (deshabilitado mientras escribes una confirmación) |
+
+### Flujo típico
+
+1. Selecciona el disco en la lista (busca la insignia `★ TOSHIBA 320GB` si
+   es el disco que Disk Utility tarda en mostrar).
+2. Elige una acción: `Formatear como GPT`, `Formatear como MBR` o
+   `Wipe rápido`.
+3. Si formateas, elige el sistema de archivos.
+4. Lee la pantalla de advertencia y teclea el identificador del disco
+   (ej. `disk4`) exactamente como se muestra, luego Enter.
+5. Espera a que termine y revisa el resultado (éxito/error con la salida
+   del comando).
+
+## Pruebas unitarias
+
+```sh
+cargo test
+```
+
+Las pruebas cubren, sin tocar hardware real (usando un `MockExecutor` en
+memoria en lugar de `diskutil`/`dd`):
+
+- Parseo de las salidas `plist` de `diskutil list` / `diskutil info`.
+- Detección del disco Toshiba de 320GB por nombre + tamaño.
+- Construcción exacta de los argumentos de `diskutil eraseDisk` para cada
+  combinación de esquema (GPT/MBR) y sistema de archivos.
+- Cálculo del plan de "wipe rápido" (qué rangos de bytes se ponen a cero),
+  incluyendo el caso límite de discos muy pequeños.
+- Que el disco de arranque del sistema nunca aparezca en la lista
+  seleccionable.
+- Que la confirmación exija el identificador exacto del disco (no acepta
+  mayúsculas/minúsculas distintas ni texto parcial).
+- La máquina de estados completa de la interfaz (navegación, menús,
+  confirmación, ejecución) usando el executor simulado.
+
+## Diseño del código
+
+- `src/disk.rs` — modelo de datos de un disco y parseo de `plist`.
+- `src/executor.rs` — abstracción `DiskExecutor` (trait) con una
+  implementación real (`RealExecutor`, ejecuta `diskutil`/`dd`) y una
+  simulada para pruebas (`testing::MockExecutor`); construcción pura de
+  argumentos de comando y del plan de wipe rápido.
+- `src/safety.rs` — guardas de seguridad (disco de arranque protegido,
+  verificación de la frase de confirmación).
+- `src/app.rs` — máquina de estados de la aplicación (pantallas,
+  navegación, transiciones), independiente de la terminal.
+- `src/ui.rs` — renderizado con `ratatui` de cada pantalla.
+- `src/main.rs` — cableado: terminal (`crossterm`), bucle de eventos,
+  hilos para no bloquear la interfaz durante operaciones largas, CLI
+  (`--dry-run`).
+
+## Advertencia final
+
+Esta herramienta escribe directamente en dispositivos de bloque. Un uso
+incorrecto (elegir el disco equivocado) puede destruir datos de forma
+permanente e irrecuperable. Verifica siempre el identificador, el
+fabricante y el tamaño en la pantalla de confirmación antes de teclear el
+identificador y pulsar Enter.
