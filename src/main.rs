@@ -59,7 +59,9 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     if !cli.dry_run && !executor::is_root() {
-        eprintln!("DiskRecovery necesita privilegios de administrador para operaciones de bajo nivel (formatear/wipe).");
+        eprintln!(
+            "DiskRecovery necesita privilegios de administrador para operaciones de bajo nivel (formatear/wipe)."
+        );
         eprintln!("Ejecuta de nuevo con: sudo diskrecovery");
         eprintln!("(o usa --dry-run para explorar la interfaz sin tocar ningún disco)");
         std::process::exit(1);
@@ -78,7 +80,14 @@ fn main() -> Result<()> {
     let mut exec_rx: Option<Receiver<ExecResult>> = None;
     let mut progress_rx: Option<Receiver<ProgressUpdate>> = None;
 
-    let result = run_loop(&mut terminal, &mut app, &executor, &mut loading_rx, &mut exec_rx, &mut progress_rx);
+    let result = run_loop(
+        &mut terminal,
+        &mut app,
+        &executor,
+        &mut loading_rx,
+        &mut exec_rx,
+        &mut progress_rx,
+    );
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)?;
@@ -319,7 +328,10 @@ mod tests {
         let mut app = App::new(true);
         app.set_disks(vec![make_disk("disk4")], String::new());
         app.open_disk_actions();
-        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::QuickWipe).unwrap();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::QuickWipe)
+            .unwrap();
         app.confirm_action_menu_selection();
         assert_eq!(handle_key(&mut app, KeyCode::Char('q')), UiAction::None);
         assert_eq!(app.confirmation_input, "q");
@@ -337,7 +349,10 @@ mod tests {
         let mut app = App::new(true);
         app.set_disks(vec![make_disk("disk4")], String::new());
         app.open_disk_actions();
-        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::QuickWipe).unwrap();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::QuickWipe)
+            .unwrap();
         app.confirm_action_menu_selection();
         for c in "disk4".chars() {
             handle_key(&mut app, KeyCode::Char(c));
@@ -353,7 +368,10 @@ mod tests {
         let mut app = App::new(true);
         app.set_disks(vec![make_disk("disk4")], String::new());
         app.open_disk_actions();
-        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::SmartCheck).unwrap();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::SmartCheck)
+            .unwrap();
         match handle_key(&mut app, KeyCode::Enter) {
             UiAction::StartExecution(disk, PendingAction::SmartCheck) => assert_eq!(disk.identifier, "disk4"),
             other => panic!("acción inesperada: {other:?}"),
@@ -365,7 +383,10 @@ mod tests {
         let mut app = App::new(true);
         app.set_disks(vec![make_disk("disk4")], String::new());
         app.open_disk_actions();
-        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::QuickWipe).unwrap();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::QuickWipe)
+            .unwrap();
         app.confirm_action_menu_selection();
         for c in "nope".chars() {
             handle_key(&mut app, KeyCode::Char(c));

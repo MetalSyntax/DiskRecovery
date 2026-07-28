@@ -194,14 +194,30 @@ pub fn write_zero_regions(path: &str, plan: QuickWipePlan, progress: &ProgressSi
 
     let head_stage = "Borrando cabecera (MBR protector + GPT primario)";
     progress.report(head_stage, done, total);
-    write_zero_span(&mut file, plan.head_mib * MIB, &chunk, &mut done, total, head_stage, progress)?;
+    write_zero_span(
+        &mut file,
+        plan.head_mib * MIB,
+        &chunk,
+        &mut done,
+        total,
+        head_stage,
+        progress,
+    )?;
 
     if plan.tail_mib > 0 {
         file.seek(SeekFrom::Start(plan.tail_seek_mib * MIB))
             .with_context(|| format!("no se pudo posicionar al final de {path}"))?;
         let tail_stage = "Borrando respaldo de la tabla de particiones (final del disco)";
         progress.report(tail_stage, done, total);
-        write_zero_span(&mut file, plan.tail_mib * MIB, &chunk, &mut done, total, tail_stage, progress)?;
+        write_zero_span(
+            &mut file,
+            plan.tail_mib * MIB,
+            &chunk,
+            &mut done,
+            total,
+            tail_stage,
+            progress,
+        )?;
     }
 
     // Llegar aquí solo significa que los bytes ya se encolaron en el SO.
@@ -210,7 +226,11 @@ pub fn write_zero_regions(path: &str, plan: QuickWipePlan, progress: &ProgressSi
     // puede colgarse (mismo bloqueo a nivel de kernel que un `diskutil
     // unmountDisk`), con la barra ya en 100% pero la operación sin
     // terminar de verdad. Reportamos la etapa para que quede claro.
-    progress.report("Sincronizando con el disco (fsync)... puede tardar si el disco falla", total, total);
+    progress.report(
+        "Sincronizando con el disco (fsync)... puede tardar si el disco falla",
+        total,
+        total,
+    );
     file.sync_all().ok();
     progress.report("Wipe completado", total, total);
     Ok(total)
@@ -237,7 +257,11 @@ pub fn write_zero_full_disk(path: &str, total_bytes: u64, progress: &ProgressSin
     // Mismo matiz que en el wipe rápido: llegar al 100% solo significa que
     // los bytes ya se encolaron; fsync es el paso que puede colgarse si el
     // disco falla al confirmar la escritura de verdad.
-    progress.report("Sincronizando con el disco (fsync)... puede tardar si el disco falla", total_bytes, total_bytes);
+    progress.report(
+        "Sincronizando con el disco (fsync)... puede tardar si el disco falla",
+        total_bytes,
+        total_bytes,
+    );
     file.sync_all().ok();
     progress.report("Barrido completo terminado", total_bytes, total_bytes);
     Ok(total_bytes)
@@ -254,7 +278,8 @@ fn write_zero_span(
 ) -> Result<()> {
     while remaining > 0 {
         let n = remaining.min(chunk.len() as u64) as usize;
-        file.write_all(&chunk[..n]).context("error escribiendo ceros en el disco")?;
+        file.write_all(&chunk[..n])
+            .context("error escribiendo ceros en el disco")?;
         remaining -= n as u64;
         *done += n as u64;
         progress.report(stage, *done, total);
@@ -379,11 +404,18 @@ impl DiskExecutor for RealExecutor {
         self.unmount_disk(identifier)?;
 
         progress.report(
-            format!("Paso 2/2: Formateando como {} ({})", scheme.label(), format.diskutil_name()),
+            format!(
+                "Paso 2/2: Formateando como {} ({})",
+                scheme.label(),
+                format.diskutil_name()
+            ),
             0,
             0,
         );
-        let result = self.run("diskutil", &build_erase_disk_args(scheme, format, volume_name, identifier))?;
+        let result = self.run(
+            "diskutil",
+            &build_erase_disk_args(scheme, format, volume_name, identifier),
+        )?;
         progress.report("Formateo completado", 0, 0);
         Ok(result)
     }
@@ -418,7 +450,9 @@ impl DiskExecutor for RealExecutor {
         if self.dry_run {
             return Ok(CommandOutput {
                 success: true,
-                command_line: format!("[SIMULACIÓN] no se ejecutó: diskutil info {identifier} / smartctl -a /dev/{identifier}"),
+                command_line: format!(
+                    "[SIMULACIÓN] no se ejecutó: diskutil info {identifier} / smartctl -a /dev/{identifier}"
+                ),
                 stdout: "No se ejecutó ningún chequeo real (--dry-run).".to_string(),
                 stderr: String::new(),
             });
@@ -511,9 +545,17 @@ pub mod testing {
             format: FormatOption,
             volume_name: String,
         },
-        QuickWipe { identifier: String, size_bytes: u64 },
-        SmartCheck { identifier: String },
-        FullWipe { identifier: String, size_bytes: u64 },
+        QuickWipe {
+            identifier: String,
+            size_bytes: u64,
+        },
+        SmartCheck {
+            identifier: String,
+        },
+        FullWipe {
+            identifier: String,
+            size_bytes: u64,
+        },
     }
 
     pub struct MockExecutor {
@@ -583,7 +625,13 @@ pub mod testing {
             }
             Ok(CommandOutput {
                 success: true,
-                command_line: format!("diskutil eraseDisk {} {} {} {}", format.diskutil_name(), volume_name, scheme.diskutil_arg(), identifier),
+                command_line: format!(
+                    "diskutil eraseDisk {} {} {} {}",
+                    format.diskutil_name(),
+                    volume_name,
+                    scheme.diskutil_arg(),
+                    identifier
+                ),
                 stdout: "Erase OK".to_string(),
                 stderr: String::new(),
             })
@@ -611,7 +659,9 @@ pub mod testing {
         }
 
         fn smart_check(&self, identifier: &str) -> Result<CommandOutput> {
-            self.calls.borrow_mut().push(Call::SmartCheck { identifier: identifier.to_string() });
+            self.calls.borrow_mut().push(Call::SmartCheck {
+                identifier: identifier.to_string(),
+            });
             if *self.fail_next.borrow() {
                 return Ok(CommandOutput {
                     success: false,
@@ -666,10 +716,7 @@ mod tests {
     #[test]
     fn erase_disk_args_for_mbr_fat32() {
         let args = build_erase_disk_args(PartitionScheme::Mbr, FormatOption::Fat32, "OLDDISK", "disk4");
-        assert_eq!(
-            args,
-            vec!["eraseDisk", "MS-DOS FAT32", "OLDDISK", "MBR", "disk4"]
-        );
+        assert_eq!(args, vec!["eraseDisk", "MS-DOS FAT32", "OLDDISK", "MBR", "disk4"]);
     }
 
     #[test]
@@ -714,7 +761,13 @@ mod tests {
     fn dry_run_executor_does_not_touch_real_commands() {
         let executor = RealExecutor::new(true);
         let result = executor
-            .erase_disk("disk99", PartitionScheme::Gpt, FormatOption::ExFat, "TEST", &ProgressSink::none())
+            .erase_disk(
+                "disk99",
+                PartitionScheme::Gpt,
+                FormatOption::ExFat,
+                "TEST",
+                &ProgressSink::none(),
+            )
             .unwrap();
         assert!(result.success);
         assert!(result.stdout.contains("SIMULACIÓN"));
@@ -775,7 +828,10 @@ mod tests {
         assert!(buf.iter().all(|b| *b == 0), "el disco completo debe quedar a cero");
 
         let updates: Vec<_> = rx.try_iter().collect();
-        assert!(updates.windows(2).all(|w| w[0].current <= w[1].current), "el progreso no debe retroceder");
+        assert!(
+            updates.windows(2).all(|w| w[0].current <= w[1].current),
+            "el progreso no debe retroceder"
+        );
         assert_eq!(updates.last().unwrap().current, total_bytes);
         assert!(updates.iter().any(|u| u.stage.contains("Sincronizando")));
     }
@@ -811,17 +867,26 @@ mod tests {
         File::open(&path).unwrap().read_to_end(&mut buf).unwrap();
 
         let head_end = (plan.head_mib * MIB) as usize;
-        assert!(buf[0..head_end].iter().all(|b| *b == 0), "la cabecera debe quedar a cero");
+        assert!(
+            buf[0..head_end].iter().all(|b| *b == 0),
+            "la cabecera debe quedar a cero"
+        );
 
         let middle = head_end + 10;
         assert_eq!(buf[middle], 0xAB, "el medio del disco no debe tocarse");
 
         let tail_start = (plan.tail_seek_mib * MIB) as usize;
-        assert!(buf[tail_start..].iter().all(|b| *b == 0), "la cola (respaldo GPT) debe quedar a cero");
+        assert!(
+            buf[tail_start..].iter().all(|b| *b == 0),
+            "la cola (respaldo GPT) debe quedar a cero"
+        );
 
         let updates: Vec<_> = rx.try_iter().collect();
         assert!(!updates.is_empty());
-        assert!(updates.windows(2).all(|w| w[0].current <= w[1].current), "el progreso no debe retroceder");
+        assert!(
+            updates.windows(2).all(|w| w[0].current <= w[1].current),
+            "el progreso no debe retroceder"
+        );
         assert_eq!(updates.last().unwrap().current, plan.total_bytes());
         assert_eq!(updates.last().unwrap().total, plan.total_bytes());
     }
@@ -848,8 +913,14 @@ mod tests {
         // disco con sectores dañados, incluso con el 100% ya alcanzado.
         let sync_index = updates.iter().position(|u| u.stage.contains("Sincronizando"));
         let done_index = updates.iter().position(|u| u.stage == "Wipe completado");
-        assert!(sync_index.is_some(), "falta la etapa de sincronización antes de terminar");
-        assert!(sync_index.unwrap() < done_index.unwrap(), "sincronizar debe reportarse antes de completar");
+        assert!(
+            sync_index.is_some(),
+            "falta la etapa de sincronización antes de terminar"
+        );
+        assert!(
+            sync_index.unwrap() < done_index.unwrap(),
+            "sincronizar debe reportarse antes de completar"
+        );
         assert_eq!(updates[sync_index.unwrap()].current, plan.total_bytes());
     }
 }

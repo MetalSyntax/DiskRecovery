@@ -1,202 +1,245 @@
 # DiskRecovery
 
-TUI de recuperación y formateo de bajo nivel de discos para macOS, escrita en
-Rust (`ratatui` + `crossterm`). Pensada para el caso de un disco externo
-(p. ej. un Toshiba de 320GB con sectores lentos/dañados) que **Disk
-Utility.app tarda mucho o se queda colgado** intentando montarlo o
-verificarlo antes de mostrarlo.
+🇬🇧 English | [🇪🇸 Español](README.es.md)
 
-> ⚠️ **Esta herramienta formatea y borra discos a bajo nivel.**
-> Formatear (GPT/MBR) y el "wipe rápido" son **operaciones irreversibles**:
-> se pierden todos los datos del disco elegido. Úsala con cuidado y
-> verifica siempre el identificador del disco antes de confirmar.
+A macOS TUI for low-level disk recovery and formatting, written in Rust
+(`ratatui` + `crossterm`). Built for the case of an external disk (e.g. a
+320GB Toshiba drive with slow/damaged sectors) that **Disk Utility.app takes
+forever or hangs** trying to mount or verify before it even shows up.
 
-## Por qué no usa Disk Utility por debajo
+> ⚠️ **This tool formats and wipes disks at a low level.**
+> Formatting (GPT/MBR) and the "quick wipe" are **irreversible operations**:
+> all data on the chosen disk is lost. Use it carefully and always verify
+> the disk identifier before confirming.
 
-Disk Utility (y el `diskutil` "amigable" que usa Finder) intenta montar y a
-veces verificar el sistema de archivos existente antes de mostrar el disco.
-Si el disco tiene sectores defectuosos o una tabla de particiones dañada,
-esa verificación puede tardar minutos o colgarse. DiskRecovery en cambio:
+## Why it doesn't go through Disk Utility
 
-- Enumera discos con `diskutil list -plist` (solo lista identificadores,
-  no monta nada).
-- Pide los metadatos de cada disco con `diskutil info -plist <id>`
-  (fabricante, tamaño, bus, esquema de particiones) sin forzar montaje.
-- Identifica automáticamente con una insignia `★ TOSHIBA 320GB` cualquier
-  disco cuyo nombre de medio contenga "TOSHIBA" y cuyo tamaño esté en el
-  rango de 300–340 GB (los fabricantes redondean el tamaño distinto a como
-  lo hace macOS).
+Disk Utility (and the "friendly" `diskutil` that Finder uses) tries to mount
+and sometimes verify the existing filesystem before showing a disk. If the
+disk has bad sectors or a damaged partition table, that verification can take
+minutes or hang entirely. DiskRecovery instead:
 
-## Funcionalidad
+- Enumerates disks with `diskutil list -plist` (only lists identifiers,
+  never mounts anything).
+- Requests each disk's metadata with `diskutil info -plist <id>`
+  (manufacturer, size, bus, partition scheme) without forcing a mount.
+- Automatically flags with a `★ TOSHIBA 320GB` badge any disk whose media
+  name contains "TOSHIBA" and whose size falls in the 300–340 GB range
+  (manufacturers round sizes differently than macOS does).
 
-- **Lista de discos** con flechas ↑/↓, mostrando identificador, fabricante,
-  tamaño, bus (USB/SATA/...) y esquema de particiones actual.
-- El **disco de arranque del sistema queda siempre oculto** (no puede
-  seleccionarse ni borrarse por accidente).
-- **Formatear como GPT** o **MBR**, eligiendo sistema de archivos
-  (ExFAT, MS-DOS FAT32, o Mac OS Extended Journaled solo para GPT).
-- **Wipe rápido**: pone a cero los primeros ~40MB (MBR protector + cabecera
-  GPT primaria + tabla de particiones) y los últimos ~8MB (cabecera GPT de
-  respaldo) del disco, usando `dd` sobre el dispositivo crudo
-  (`/dev/rdiskN`). Esto invalida la tabla de particiones y hace que el
-  disco vuelva a aparecer como "sin inicializar", sin necesidad de
-  reescribir los 320GB completos.
-- **Chequeo SMART** (solo lectura, no modifica el disco): combina
-  `diskutil info <id>` (que ya incluye `SMART Status: Verified/Failing/Not
-  Supported`) con `smartctl -a /dev/<id>` si tienes instalado
-  [smartmontools](https://www.smartmontools.org/) (`brew install
-  smartmontools`), para ver atributos detallados como
-  `Reallocated_Sector_Ct` (sectores ya reasignados) o
-  `Current_Pending_Sector` (sectores sospechosos pendientes de
-  reasignar). Al ser de solo lectura, esta acción **no pide confirmación**
-  ni identificador del disco: se ejecuta al pulsar Enter sobre ella.
-- **Barrido completo** (`Barrido completo (fuerza reasignación de
-  sectores dañados)`): pone a cero el disco **entero**, sector por sector,
-  usando el mismo mecanismo del wipe rápido pero sin limitarse a
-  cabecera/cola. Forzar una escritura en cada sector hace que, si el
-  firmware del disco encuentra uno que no puede escribir de forma
-  fiable, lo reasigne automáticamente a un sector de repuesto (el
-  "G-list"), **si el disco todavía tiene repuestos disponibles**. Esto
-  **no es una reparación física** ni funciona si ya se agotó la reserva
-  de repuestos o el fallo es mecánico (cabezal, motor); en esos casos
-  ninguna herramienta de software puede arreglarlo. Es una operación
-  larga (proporcional al tamaño completo del disco, no solo ~48MB como el
-  wipe rápido) e igual de irreversible, así que pasa por la misma
-  pantalla de confirmación con el identificador del disco. Recomendado:
-  correr un **chequeo SMART antes y después** para comparar
-  `Reallocated_Sector_Ct` y confirmar si de verdad se reasignó algo.
-- **Confirmación obligatoria**: antes de ejecutar cualquier acción
-  destructiva hay que teclear exactamente el identificador del disco
-  (ej. `disk4`), no un simple sí/no.
-- **Modo simulación** (`--dry-run`): recorre toda la interfaz y muestra
-  exactamente qué comandos ejecutaría, sin tocar ningún disco real. Ideal
-  para practicar antes de usarlo en modo real.
-- **Progreso en tiempo real** durante la ejecución:
-  - **Wipe rápido**: barra de progreso con **porcentaje real** (bytes
-    escritos / bytes totales, calculado escribiendo los ceros nosotros
-    mismos en vez de delegar en `dd`), velocidad en MB/s y **ETA**
-    estimado.
-  - **Formatear (GPT/MBR)**: `diskutil` no expone un porcentaje para
-    `eraseDisk`, así que se muestra un spinner con **tiempo transcurrido**
-    y la etapa actual ("Paso 1/2: Desmontando" → "Paso 2/2: Formateando").
-  - En ambos casos: si pasan más de 5 segundos sin ninguna novedad de
-    progreso, aparece un aviso de **posible estancamiento** (útil
-    justamente para un disco con sectores dañados: la barra se detiene
-    exactamente donde el disco empieza a fallar).
-  - Al terminar, la pantalla de resultado muestra la **duración total**
-    de la operación.
-  - **Importante sobre el 100%**: en el wipe rápido, llegar al 100% solo
-    significa que todos los bytes de ceros ya se escribieron (`write`);
-    después de eso la app llama a `fsync` para confirmar que el disco los
-    recibió de verdad. En un disco con sectores dañados, **ese `fsync`
-    final es el que puede colgarse** (mismo tipo de bloqueo a nivel de
-    kernel que un `diskutil unmountDisk` colgado). Por eso puedes ver la
-    barra en 100% y el aviso de estancamiento a la vez: no es una
-    contradicción, es el disco fallando justo en la confirmación final.
-    Si eso ocurre, el proceso puede quedar en estado `U` (uninterruptible
-    sleep) — ni `kill -9` lo mata hasta que el disco responda o lo
-    desconectes físicamente por USB.
+## Features
 
-## Requisitos
+- **Disk list** navigable with ↑/↓, showing identifier, manufacturer, size,
+  bus (USB/SATA/...) and current partition scheme.
+- The **system boot disk is always hidden** (it can never be selected or
+  accidentally wiped).
+- **Format as GPT** or **MBR**, choosing the filesystem (ExFAT, MS-DOS
+  FAT32, or Mac OS Extended Journaled for GPT only).
+- **Quick wipe**: zeroes the first ~40MB (protective MBR + primary GPT
+  header + partition table) and the last ~8MB (backup GPT header) of the
+  disk, using `dd`-style writes against the raw device (`/dev/rdiskN`).
+  This invalidates the partition table and makes the disk show up as
+  "uninitialized" again, without rewriting the full 320GB.
+- **SMART check** (read-only, never modifies the disk): combines
+  `diskutil info <id>` (which already reports `SMART Status:
+  Verified/Failing/Not Supported`) with `smartctl -a /dev/<id>` if you have
+  [smartmontools](https://www.smartmontools.org/) installed (`brew install
+  smartmontools`), to see detailed attributes like `Reallocated_Sector_Ct`
+  (already-reallocated sectors) or `Current_Pending_Sector` (suspect
+  sectors pending reallocation). Being read-only, this action **skips
+  confirmation** and the disk identifier prompt entirely — it runs as soon
+  as you press Enter on it.
+- **Full sweep** (`Full sweep (forces reallocation of damaged sectors)`):
+  zeroes the **entire** disk, sector by sector, using the same mechanism as
+  the quick wipe but without limiting itself to head/tail. Forcing a write
+  to every sector means that, if the drive's firmware finds one it can't
+  write reliably, it automatically reallocates it to a spare sector (the
+  "G-list") — **if the disk still has spares available**. This is **not a
+  physical repair** and does nothing if the spare reserve is already
+  exhausted or the failure is mechanical (head, motor); no software tool
+  can fix that. It's a long operation (proportional to the full disk size,
+  not just ~48MB like the quick wipe) and just as irreversible, so it goes
+  through the same confirmation screen requiring the disk identifier.
+  Recommended: run a **SMART check before and after** to compare
+  `Reallocated_Sector_Ct` and confirm whether anything was actually
+  reallocated.
+- **Mandatory confirmation**: before running any destructive action you
+  must type the exact disk identifier (e.g. `disk4`), not a simple
+  yes/no.
+- **Simulation mode** (`--dry-run`): walks through the entire interface and
+  shows exactly which commands it would run, without touching any real
+  disk. Ideal for practicing before using it for real.
+- **Real-time progress** during execution:
+  - **Quick wipe**: a progress bar with a **real percentage** (bytes
+    written / total bytes, computed by writing the zeroes ourselves instead
+    of delegating to `dd`), throughput in MB/s, and an estimated **ETA**.
+  - **Format (GPT/MBR)**: `diskutil` doesn't expose a percentage for
+    `eraseDisk`, so a spinner is shown instead with **elapsed time** and
+    the current stage ("Step 1/2: Unmounting" → "Step 2/2: Formatting").
+  - In both cases: if more than 5 seconds pass without any progress update,
+    a **possible stall** warning appears (useful precisely for a disk with
+    damaged sectors: the bar stops exactly where the disk starts failing).
+  - When finished, the result screen shows the operation's **total
+    duration**.
+  - **Important note about 100%**: for the quick wipe, reaching 100% only
+    means all the zero bytes have been `write`-ed; after that the app calls
+    `fsync` to confirm the disk actually received them. On a disk with
+    damaged sectors, **that final `fsync` is what can hang** (the same kind
+    of kernel-level block as a hung `diskutil unmountDisk`). That's why you
+    can see the bar at 100% and the stall warning at the same time — it's
+    not a contradiction, it's the disk failing exactly at the final
+    confirmation step. If that happens, the process can end up in
+    uninterruptible sleep (`U` state) — not even `kill -9` will kill it
+    until the disk responds or you physically unplug it via USB.
 
-- macOS (usa `diskutil`, `dd` y `/dev/rdiskN`, específicos de macOS/BSD).
-- [Rust](https://rustup.rs/) (edición 2021 o superior).
-- Privilegios de administrador (`sudo`) para el modo real: escribir en
-  `/dev/rdiskN` y ejecutar `diskutil eraseDisk` sobre discos internos
-  requiere root.
+## Requirements
 
-## Compilar
+- macOS (uses `diskutil`, `dd`-style writes, and `/dev/rdiskN`, all
+  macOS/BSD-specific).
+- [Rust](https://rustup.rs/) (2021 edition or newer).
+- Administrator privileges (`sudo`) for real mode: writing to
+  `/dev/rdiskN` and running `diskutil eraseDisk` on internal disks
+  requires root.
+
+## Installation
+
+### Option 1: download the prebuilt `.app`
+
+Download the latest `.zip` from the [Releases](../../releases) page, unzip
+it, and open `DiskRecovery.app`. Since it isn't signed with a paid Apple
+Developer account, the first time you open it Gatekeeper will show an
+"unidentified developer" warning: right-click the app → **Open**, or run:
+
+```sh
+xattr -d com.apple.quarantine DiskRecovery.app
+```
+
+The `.app` opens a Terminal window and runs the TUI inside it (this is a
+terminal tool, not a native GUI).
+
+### Option 2: build from source
 
 ```sh
 cargo build --release
 ```
 
-El binario queda en `target/release/diskrecovery`.
+The binary ends up at `target/release/diskrecovery`.
 
-## Uso
+## Usage
 
-Explorar la interfaz sin riesgo (no ejecuta ningún comando real):
+Explore the interface risk-free (runs no real commands):
 
 ```sh
 ./target/release/diskrecovery --dry-run
 ```
 
-Uso real (formatear / hacer wipe de verdad):
+Real usage (actually format / wipe):
 
 ```sh
 sudo ./target/release/diskrecovery
 ```
 
-### Controles
+### Controls
 
-| Tecla       | Acción                                              |
-|-------------|------------------------------------------------------|
-| ↑ / ↓       | Mover selección                                       |
-| Enter       | Elegir / confirmar                                    |
-| Esc         | Volver a la pantalla anterior                         |
-| r           | Refrescar la lista de discos (pantalla de lista)      |
-| q           | Salir (deshabilitado mientras escribes una confirmación) |
+| Key         | Action                                                |
+|-------------|--------------------------------------------------------|
+| ↑ / ↓       | Move selection                                          |
+| Enter       | Select / confirm                                        |
+| Esc         | Go back to the previous screen                           |
+| r           | Refresh the disk list (list screen)                      |
+| q           | Quit (disabled while typing a confirmation)              |
 
-### Flujo típico
+### Typical flow
 
-1. Selecciona el disco en la lista (busca la insignia `★ TOSHIBA 320GB` si
-   es el disco que Disk Utility tarda en mostrar).
-2. Elige una acción: `Chequeo SMART`, `Formatear como GPT`, `Formatear
-   como MBR`, `Wipe rápido` o `Barrido completo`.
-3. Si formateas, elige el sistema de archivos.
-4. Lee la pantalla de advertencia y teclea el identificador del disco
-   (ej. `disk4`) exactamente como se muestra, luego Enter.
-5. Espera a que termine y revisa el resultado (éxito/error con la salida
-   del comando).
+1. Select the disk in the list (look for the `★ TOSHIBA 320GB` badge if
+   it's the disk Disk Utility struggles to show).
+2. Choose an action: `SMART check`, `Format as GPT`, `Format as MBR`,
+   `Quick wipe`, or `Full sweep`.
+3. If formatting, choose the filesystem.
+4. Read the warning screen and type the disk identifier (e.g. `disk4`)
+   exactly as shown, then press Enter.
+5. Wait for it to finish and check the result (success/error with the
+   command's output).
 
-## Pruebas unitarias
+## Unit tests
 
 ```sh
 cargo test
 ```
 
-Las pruebas cubren, sin tocar hardware real (usando un `MockExecutor` en
-memoria en lugar de `diskutil`/`dd`):
+70+ tests cover the system without touching real hardware (using an
+in-memory `MockExecutor` instead of `diskutil`/`dd`, and an in-memory
+`ratatui` `TestBackend` instead of a real terminal):
 
-- Parseo de las salidas `plist` de `diskutil list` / `diskutil info`.
-- Detección del disco Toshiba de 320GB por nombre + tamaño.
-- Construcción exacta de los argumentos de `diskutil eraseDisk` para cada
-  combinación de esquema (GPT/MBR) y sistema de archivos.
-- Cálculo del plan de "wipe rápido" (qué rangos de bytes se ponen a cero),
-  incluyendo el caso límite de discos muy pequeños.
-- Que el "wipe rápido" solo ponga a cero cabecera y cola de un archivo de
-  prueba (dejando intacta la zona intermedia), y que el progreso reportado
-  sea monótonamente creciente hasta llegar al 100%.
-- Que el reloj de duración/estancamiento (`executing_started_at`,
-  `last_progress_at`) se inicialice al confirmar una acción y se congele
-  al terminar (éxito o error).
-- Que el disco de arranque del sistema nunca aparezca en la lista
-  seleccionable.
-- Que la confirmación exija el identificador exacto del disco (no acepta
-  mayúsculas/minúsculas distintas ni texto parcial).
-- La máquina de estados completa de la interfaz (navegación, menús,
-  confirmación, ejecución) usando el executor simulado.
+- Parsing of `diskutil list` / `diskutil info` `plist` output.
+- Detection of the target 320GB Toshiba disk by name + size.
+- Exact construction of `diskutil eraseDisk` arguments for every
+  scheme (GPT/MBR) and filesystem combination.
+- Computation of the "quick wipe" plan (which byte ranges get zeroed),
+  including the edge case of very small disks.
+- That the "quick wipe" only zeroes the head and tail of a test file
+  (leaving the middle intact), and that reported progress is
+  monotonically increasing up to 100%.
+- That the duration/stall clock (`executing_started_at`,
+  `last_progress_at`) is initialized when confirming an action and frozen
+  when it finishes (success or error).
+- That the system boot disk never appears in the selectable list.
+- That confirmation requires the exact disk identifier (rejects different
+  casing or partial text).
+- The full UI state machine (navigation, menus, confirmation, execution)
+  using the simulated executor.
+- Rendering of every screen (list, action menu, format options,
+  confirmation, determinate/indeterminate execution, result, fatal error)
+  against an in-memory `TestBackend`, verifying it never panics and shows
+  the expected text.
 
-## Diseño del código
+## Code layout
 
-- `src/disk.rs` — modelo de datos de un disco y parseo de `plist`.
-- `src/executor.rs` — abstracción `DiskExecutor` (trait) con una
-  implementación real (`RealExecutor`, ejecuta `diskutil`/`dd`) y una
-  simulada para pruebas (`testing::MockExecutor`); construcción pura de
-  argumentos de comando y del plan de wipe rápido.
-- `src/safety.rs` — guardas de seguridad (disco de arranque protegido,
-  verificación de la frase de confirmación).
-- `src/app.rs` — máquina de estados de la aplicación (pantallas,
-  navegación, transiciones), independiente de la terminal.
-- `src/ui.rs` — renderizado con `ratatui` de cada pantalla.
-- `src/main.rs` — cableado: terminal (`crossterm`), bucle de eventos,
-  hilos para no bloquear la interfaz durante operaciones largas, CLI
-  (`--dry-run`).
+- `src/disk.rs` — disk data model and `plist` parsing.
+- `src/executor.rs` — the `DiskExecutor` abstraction (trait) with a real
+  implementation (`RealExecutor`, runs `diskutil`/`dd`-style writes) and a
+  simulated one for tests (`testing::MockExecutor`); pure construction of
+  command arguments and the quick-wipe plan.
+- `src/safety.rs` — safety guards (protected boot disk, confirmation
+  phrase check).
+- `src/app.rs` — the application's state machine (screens, navigation,
+  transitions), independent of the terminal.
+- `src/ui.rs` — `ratatui` rendering for each screen.
+- `src/main.rs` — wiring: terminal (`crossterm`), event loop, threads to
+  keep the UI responsive during long operations, CLI (`--dry-run`).
 
-## Advertencia final
+See `.claude/skills/` for detailed guides on architecture, testing,
+security, i18n, TUI design, and distribution — written to help this
+project scale while keeping these same principles.
 
-Esta herramienta escribe directamente en dispositivos de bloque. Un uso
-incorrecto (elegir el disco equivocado) puede destruir datos de forma
-permanente e irrecuperable. Verifica siempre el identificador, el
-fabricante y el tamaño en la pantalla de confirmación antes de teclear el
-identificador y pulsar Enter.
+## Building the distribution package (`.app`)
+
+```sh
+./scripts/build-macos-app.sh
+```
+
+Produces `dist/DiskRecovery.app` and
+`dist/DiskRecovery-<version>-macos.zip`, ready to attach to a GitHub
+Release. See `.claude/skills/release-distribution/SKILL.md` for details.
+
+## Contributing
+
+This project is free and open-source software (FOSS), licensed under MIT
+(see [LICENSE](LICENSE)). Issues and pull requests are welcome. Before
+submitting a change:
+
+1. `cargo test` passes.
+2. `cargo clippy --all-targets` shows no new warnings.
+3. If the change affects user-visible text or behavior, update both
+   READMEs (`README.md` in English and `README.es.md` in Spanish).
+
+## License
+
+[MIT](LICENSE) © 2026 Wonder Diaz.
+
+## Final warning
+
+This tool writes directly to block devices. Incorrect use (choosing the
+wrong disk) can permanently and unrecoverably destroy data. Always verify
+the identifier, manufacturer, and size on the confirmation screen before
+typing the identifier and pressing Enter.

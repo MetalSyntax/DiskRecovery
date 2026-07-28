@@ -53,7 +53,11 @@ impl PendingAction {
     pub fn description(&self) -> String {
         match self {
             PendingAction::Format { scheme, format } => {
-                format!("Formatear disco como {} con sistema de archivos {}", scheme.label(), format.label())
+                format!(
+                    "Formatear disco como {} con sistema de archivos {}",
+                    scheme.label(),
+                    format.label()
+                )
             }
             PendingAction::QuickWipe => {
                 "Wipe rápido: pone a cero la tabla de particiones (cabecera y respaldo GPT/MBR)".to_string()
@@ -152,8 +156,7 @@ impl App {
         self.selected_disk_index = 0;
         if self.disks.is_empty() {
             self.screen = Screen::FatalError(
-                "No se encontraron discos disponibles para operar (o solo está el disco de arranque)."
-                    .to_string(),
+                "No se encontraron discos disponibles para operar (o solo está el disco de arranque).".to_string(),
             );
         } else {
             self.screen = Screen::DiskList;
@@ -205,12 +208,16 @@ impl App {
             }
             ActionMenuItem::FormatGpt => {
                 self.format_options_index = 0;
-                self.screen = Screen::FormatOptions { scheme: PartitionScheme::Gpt };
+                self.screen = Screen::FormatOptions {
+                    scheme: PartitionScheme::Gpt,
+                };
                 ActionMenuOutcome::Stayed
             }
             ActionMenuItem::FormatMbr => {
                 self.format_options_index = 0;
-                self.screen = Screen::FormatOptions { scheme: PartitionScheme::Mbr };
+                self.screen = Screen::FormatOptions {
+                    scheme: PartitionScheme::Mbr,
+                };
                 ActionMenuOutcome::Stayed
             }
             ActionMenuItem::QuickWipe => {
@@ -400,7 +407,10 @@ mod tests {
     fn set_disks_filters_boot_disk_and_shows_list() {
         let mut app = App::new(true);
         app.set_disks(
-            vec![make_disk("disk0", "APPLE SSD", 500_000_000_000), make_disk("disk4", "TOSHIBA MQ01ABD032", 320_072_933_376)],
+            vec![
+                make_disk("disk0", "APPLE SSD", 500_000_000_000),
+                make_disk("disk4", "TOSHIBA MQ01ABD032", 320_072_933_376),
+            ],
             "disk0".to_string(),
         );
         assert_eq!(app.disks.len(), 1);
@@ -411,7 +421,10 @@ mod tests {
     #[test]
     fn set_disks_shows_fatal_error_when_nothing_selectable() {
         let mut app = App::new(true);
-        app.set_disks(vec![make_disk("disk0", "APPLE SSD", 500_000_000_000)], "disk0".to_string());
+        app.set_disks(
+            vec![make_disk("disk0", "APPLE SSD", 500_000_000_000)],
+            "disk0".to_string(),
+        );
         assert!(matches!(app.screen, Screen::FatalError(_)));
     }
 
@@ -419,12 +432,19 @@ mod tests {
     fn disk_selection_wraps_around() {
         let mut app = App::new(true);
         app.set_disks(
-            vec![make_disk("disk4", "A", 1), make_disk("disk5", "B", 1), make_disk("disk6", "C", 1)],
+            vec![
+                make_disk("disk4", "A", 1),
+                make_disk("disk5", "B", 1),
+                make_disk("disk6", "C", 1),
+            ],
             String::new(),
         );
         assert_eq!(app.selected_disk_index, 0);
         app.move_disk_selection(-1);
-        assert_eq!(app.selected_disk_index, 2, "debe dar la vuelta hacia el último elemento");
+        assert_eq!(
+            app.selected_disk_index, 2,
+            "debe dar la vuelta hacia el último elemento"
+        );
         app.move_disk_selection(1);
         assert_eq!(app.selected_disk_index, 0);
     }
@@ -435,7 +455,10 @@ mod tests {
         app.set_disks(vec![make_disk("disk4", "TOSHIBA", 320_072_933_376)], String::new());
         app.open_disk_actions();
         assert_eq!(app.screen, Screen::ActionMenu);
-        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::Back).unwrap();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::Back)
+            .unwrap();
         let outcome = app.confirm_action_menu_selection();
         assert_eq!(outcome, ActionMenuOutcome::WentBack);
         assert_eq!(app.screen, Screen::DiskList);
@@ -446,14 +469,25 @@ mod tests {
         let mut app = App::new(true);
         app.set_disks(vec![make_disk("disk4", "TOSHIBA", 320_072_933_376)], String::new());
         app.open_disk_actions();
-        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::FormatGpt).unwrap();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::FormatGpt)
+            .unwrap();
         app.confirm_action_menu_selection();
-        assert_eq!(app.screen, Screen::FormatOptions { scheme: PartitionScheme::Gpt });
+        assert_eq!(
+            app.screen,
+            Screen::FormatOptions {
+                scheme: PartitionScheme::Gpt
+            }
+        );
 
         app.format_options_index = 0;
         app.confirm_format_options_selection();
         match app.screen {
-            Screen::Confirm { action: PendingAction::Format { scheme, .. }, error } => {
+            Screen::Confirm {
+                action: PendingAction::Format { scheme, .. },
+                error,
+            } => {
                 assert_eq!(scheme, PartitionScheme::Gpt);
                 assert!(!error);
             }
@@ -466,9 +500,18 @@ mod tests {
         let mut app = App::new(true);
         app.set_disks(vec![make_disk("disk4", "TOSHIBA", 320_072_933_376)], String::new());
         app.open_disk_actions();
-        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::QuickWipe).unwrap();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::QuickWipe)
+            .unwrap();
         app.confirm_action_menu_selection();
-        assert!(matches!(app.screen, Screen::Confirm { action: PendingAction::QuickWipe, .. }));
+        assert!(matches!(
+            app.screen,
+            Screen::Confirm {
+                action: PendingAction::QuickWipe,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -476,9 +519,18 @@ mod tests {
         let mut app = App::new(true);
         app.set_disks(vec![make_disk("disk4", "TOSHIBA", 320_072_933_376)], String::new());
         app.open_disk_actions();
-        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::FullWipe).unwrap();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::FullWipe)
+            .unwrap();
         app.confirm_action_menu_selection();
-        assert!(matches!(app.screen, Screen::Confirm { action: PendingAction::FullWipe, .. }));
+        assert!(matches!(
+            app.screen,
+            Screen::Confirm {
+                action: PendingAction::FullWipe,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -486,10 +538,18 @@ mod tests {
         let mut app = App::new(true);
         app.set_disks(vec![make_disk("disk4", "TOSHIBA", 320_072_933_376)], String::new());
         app.open_disk_actions();
-        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::SmartCheck).unwrap();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::SmartCheck)
+            .unwrap();
         let outcome = app.confirm_action_menu_selection();
         assert_eq!(outcome, ActionMenuOutcome::StartExecution(PendingAction::SmartCheck));
-        assert!(matches!(app.screen, Screen::Executing { action: PendingAction::SmartCheck }));
+        assert!(matches!(
+            app.screen,
+            Screen::Executing {
+                action: PendingAction::SmartCheck
+            }
+        ));
         assert!(app.executing_started_at.is_some());
     }
 
@@ -498,7 +558,10 @@ mod tests {
         let mut app = App::new(true);
         app.set_disks(vec![make_disk("disk4", "TOSHIBA", 320_072_933_376)], String::new());
         app.open_disk_actions();
-        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::QuickWipe).unwrap();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::QuickWipe)
+            .unwrap();
         app.confirm_action_menu_selection();
 
         for c in "disk9".chars() {
@@ -514,7 +577,10 @@ mod tests {
         let mut app = App::new(true);
         app.set_disks(vec![make_disk("disk4", "TOSHIBA", 320_072_933_376)], String::new());
         app.open_disk_actions();
-        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::QuickWipe).unwrap();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::QuickWipe)
+            .unwrap();
         app.confirm_action_menu_selection();
 
         for c in "disk4".chars() {
@@ -530,7 +596,10 @@ mod tests {
         let mut app = App::new(true);
         app.set_disks(vec![make_disk("disk4", "TOSHIBA", 320_072_933_376)], String::new());
         app.open_disk_actions();
-        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::FormatGpt).unwrap();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::FormatGpt)
+            .unwrap();
         app.confirm_action_menu_selection();
         app.confirm_format_options_selection();
         app.push_confirmation_char('x');
@@ -544,11 +613,19 @@ mod tests {
         let mut app = App::new(true);
         app.set_disks(vec![make_disk("disk4", "TOSHIBA", 320_072_933_376)], String::new());
         app.open_disk_actions();
-        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::FormatMbr).unwrap();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::FormatMbr)
+            .unwrap();
         app.confirm_action_menu_selection();
         app.confirm_format_options_selection();
         app.go_back();
-        assert_eq!(app.screen, Screen::FormatOptions { scheme: PartitionScheme::Mbr });
+        assert_eq!(
+            app.screen,
+            Screen::FormatOptions {
+                scheme: PartitionScheme::Mbr
+            }
+        );
     }
 
     #[test]
@@ -576,7 +653,8 @@ mod tests {
     fn execute_pending_action_calls_quick_wipe_with_disk_size() {
         let disk = make_disk("disk4", "TOSHIBA MQ01ABD032", 320_072_933_376);
         let executor = MockExecutor::new(vec![disk.clone()], "disk0");
-        let output = execute_pending_action(&executor, &disk, &PendingAction::QuickWipe, &ProgressSink::none()).unwrap();
+        let output =
+            execute_pending_action(&executor, &disk, &PendingAction::QuickWipe, &ProgressSink::none()).unwrap();
         assert!(output.success);
         let calls = executor.calls();
         assert!(matches!(&calls[0], Call::QuickWipe { identifier, size_bytes }
@@ -598,7 +676,8 @@ mod tests {
     fn execute_pending_action_calls_smart_check() {
         let disk = make_disk("disk4", "TOSHIBA MQ01ABD032", 320_072_933_376);
         let executor = MockExecutor::new(vec![disk.clone()], "disk0");
-        let output = execute_pending_action(&executor, &disk, &PendingAction::SmartCheck, &ProgressSink::none()).unwrap();
+        let output =
+            execute_pending_action(&executor, &disk, &PendingAction::SmartCheck, &ProgressSink::none()).unwrap();
         assert!(output.success);
         let calls = executor.calls();
         assert!(matches!(&calls[0], Call::SmartCheck { identifier } if identifier == "disk4"));
@@ -642,7 +721,10 @@ mod tests {
         let mut app = App::new(true);
         app.set_disks(vec![make_disk("disk4", "TOSHIBA", 320_072_933_376)], String::new());
         app.open_disk_actions();
-        app.action_menu_index = ACTION_MENU_ITEMS.iter().position(|i| *i == ActionMenuItem::QuickWipe).unwrap();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::QuickWipe)
+            .unwrap();
         app.confirm_action_menu_selection();
         for c in "disk4".chars() {
             app.push_confirmation_char(c);
@@ -656,7 +738,10 @@ mod tests {
 
     #[test]
     fn default_volume_name_is_sanitized_and_truncated() {
-        assert_eq!(default_volume_name(&make_disk("disk4", "TOSHIBA MQ01ABD032", 1)), "TOSHIBAMQ01ABD".chars().take(11).collect::<String>());
+        assert_eq!(
+            default_volume_name(&make_disk("disk4", "TOSHIBA MQ01ABD032", 1)),
+            "TOSHIBAMQ01ABD".chars().take(11).collect::<String>()
+        );
         assert_eq!(default_volume_name(&make_disk("disk4", "***", 1)), "RECOVERED");
     }
 }

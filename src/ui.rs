@@ -43,23 +43,45 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
 fn title_block(title: &str) -> Block<'static> {
     Block::default()
-        .title(Span::styled(format!(" {title} "), Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)))
+        .title(Span::styled(
+            format!(" {title} "),
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(MUTED))
 }
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let mode = if app.dry_run {
-        Span::styled(" MODO SIMULACIÓN (--dry-run) ", Style::default().fg(Color::Black).bg(WARN).add_modifier(Modifier::BOLD))
+        Span::styled(
+            " MODO SIMULACIÓN (--dry-run) ",
+            Style::default().fg(Color::Black).bg(WARN).add_modifier(Modifier::BOLD),
+        )
     } else {
-        Span::styled(" MODO REAL — los cambios son irreversibles ", Style::default().fg(Color::White).bg(DANGER).add_modifier(Modifier::BOLD))
+        Span::styled(
+            " MODO REAL — los cambios son irreversibles ",
+            Style::default()
+                .fg(Color::White)
+                .bg(DANGER)
+                .add_modifier(Modifier::BOLD),
+        )
     };
     let line = Line::from(vec![
-        Span::styled(" DiskRecovery ", Style::default().fg(Color::Black).bg(ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            " DiskRecovery ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ),
         Span::raw("  "),
         mode,
     ]);
-    let p = Paragraph::new(line).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(MUTED)));
+    let p = Paragraph::new(line).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(MUTED)),
+    );
     frame.render_widget(p, area);
 }
 
@@ -74,8 +96,11 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         Screen::FatalError(_) => "q salir",
         Screen::Loading => "cargando...",
     };
-    let p = Paragraph::new(Line::from(Span::styled(hint, Style::default().fg(MUTED))))
-        .block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(MUTED)));
+    let p = Paragraph::new(Line::from(Span::styled(hint, Style::default().fg(MUTED)))).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(MUTED)),
+    );
     frame.render_widget(p, area);
 }
 
@@ -88,20 +113,32 @@ fn draw_loading(frame: &mut Frame, area: Rect) {
             Style::default().fg(MUTED),
         )),
     ];
-    let p = Paragraph::new(text).alignment(Alignment::Center).block(title_block("Cargando"));
+    let p = Paragraph::new(text)
+        .alignment(Alignment::Center)
+        .block(title_block("Cargando"));
     frame.render_widget(p, area);
 }
 
 fn disk_line(disk: &DiskInfo) -> Line<'static> {
     let gb = human_size_gb(disk.size_bytes);
     let badge = if looks_like_target_toshiba(disk) {
-        Span::styled(" ★ TOSHIBA 320GB ", Style::default().fg(Color::Black).bg(WARN).add_modifier(Modifier::BOLD))
+        Span::styled(
+            " ★ TOSHIBA 320GB ",
+            Style::default().fg(Color::Black).bg(WARN).add_modifier(Modifier::BOLD),
+        )
     } else {
         Span::raw("")
     };
-    let content = if disk.content.is_empty() { "sin formato".to_string() } else { disk.content.clone() };
+    let content = if disk.content.is_empty() {
+        "sin formato".to_string()
+    } else {
+        disk.content.clone()
+    };
     Line::from(vec![
-        Span::styled(format!("{:<8}", disk.identifier), Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            format!("{:<8}", disk.identifier),
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ),
         Span::raw(format!("{:<24}", disk.media_name)),
         Span::styled(format!("{:>8.1} GB  ", gb), Style::default().fg(Color::White)),
         Span::styled(format!("{:<5}", disk.bus_protocol), Style::default().fg(MUTED)),
@@ -185,23 +222,41 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App, action: &crate::app::P
     let media = disk.map(|d| d.media_name.clone()).unwrap_or_default();
 
     let mut lines = vec![
-        Line::from(Span::styled("⚠ ACCIÓN IRREVERSIBLE ⚠", Style::default().fg(DANGER).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(
+            "⚠ ACCIÓN IRREVERSIBLE ⚠",
+            Style::default().fg(DANGER).add_modifier(Modifier::BOLD),
+        )),
         Line::from(""),
-        Line::from(vec![Span::raw("Disco: "), Span::styled(format!("{identifier} — {media}"), Style::default().fg(ACCENT))]),
-        Line::from(vec![Span::raw("Acción: "), Span::styled(action.description(), Style::default().fg(WARN))]),
+        Line::from(vec![
+            Span::raw("Disco: "),
+            Span::styled(format!("{identifier} — {media}"), Style::default().fg(ACCENT)),
+        ]),
+        Line::from(vec![
+            Span::raw("Acción: "),
+            Span::styled(action.description(), Style::default().fg(WARN)),
+        ]),
         Line::from(""),
         Line::from("Todos los datos del disco se perderán y NO podrán recuperarse."),
         Line::from(vec![
             Span::raw("Para confirmar, escribe exactamente el identificador "),
-            Span::styled(identifier.clone(), Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                identifier.clone(),
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ),
             Span::raw(" y pulsa Enter:"),
         ]),
         Line::from(""),
-        Line::from(Span::styled(format!("> {}", app.confirmation_input), Style::default().fg(Color::White).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(
+            format!("> {}", app.confirmation_input),
+            Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+        )),
     ];
     if error {
         lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled("El texto no coincide con el identificador del disco. Inténtalo de nuevo.", Style::default().fg(DANGER))));
+        lines.push(Line::from(Span::styled(
+            "El texto no coincide con el identificador del disco. Inténtalo de nuevo.",
+            Style::default().fg(DANGER),
+        )));
     }
 
     let p = Paragraph::new(lines)
@@ -263,7 +318,10 @@ fn draw_executing(frame: &mut Frame, area: Rect, app: &App, action: &crate::app:
         Line::from(""),
         Line::from(Span::styled(app.progress_stage.clone(), Style::default().fg(WARN))),
         Line::from(""),
-        Line::from(Span::styled("No desconectes el disco.", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(
+            "No desconectes el disco.",
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        )),
     ];
     if app.progress_total == 0 {
         lines.push(Line::from(""));
@@ -283,7 +341,9 @@ fn draw_executing(frame: &mut Frame, area: Rect, app: &App, action: &crate::app:
         )));
     }
 
-    let p = Paragraph::new(lines).wrap(Wrap { trim: false }).block(title_block("Detalle"));
+    let p = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .block(title_block("Detalle"));
     frame.render_widget(p, chunks[1]);
 }
 
@@ -312,12 +372,19 @@ fn draw_result(frame: &mut Frame, area: Rect, app: &App) {
         .unwrap_or_default();
     let (title, color, body) = if let Some(output) = &app.last_output {
         if output.success {
-            ("Éxito".to_string(), OK, format!("{duration_line}{}\n\n{}", output.command_line, output.stdout))
+            (
+                "Éxito".to_string(),
+                OK,
+                format!("{duration_line}{}\n\n{}", output.command_line, output.stdout),
+            )
         } else {
             (
                 "Falló el comando".to_string(),
                 DANGER,
-                format!("{duration_line}{}\n\n{}\n{}", output.command_line, output.stdout, output.stderr),
+                format!(
+                    "{duration_line}{}\n\n{}\n{}",
+                    output.command_line, output.stdout, output.stderr
+                ),
             )
         }
     } else if let Some(err) = &app.last_error {
@@ -337,4 +404,226 @@ fn draw_fatal_error(frame: &mut Frame, area: Rect, message: &str) {
         .alignment(Alignment::Center)
         .block(title_block("Error").border_style(Style::default().fg(DANGER)));
     frame.render_widget(p, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{ActionMenuItem, PendingAction, ACTION_MENU_ITEMS};
+    use crate::executor::{CommandOutput, FormatOption, ProgressUpdate};
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn make_disk(identifier: &str) -> DiskInfo {
+        DiskInfo {
+            identifier: identifier.to_string(),
+            media_name: "TOSHIBA MQ01ABD032".to_string(),
+            size_bytes: 320_072_933_376,
+            bus_protocol: "USB".to_string(),
+            internal: false,
+            removable: false,
+            content: String::new(),
+            whole_disk: true,
+            writable: true,
+            solid_state: false,
+            smart_status: String::new(),
+            parent_whole_disk: identifier.to_string(),
+        }
+    }
+
+    /// Dibuja `app` en un backend en memoria y devuelve el contenido como
+    /// texto plano, para poder aserciones simples sin acoplarse a estilos.
+    fn render(app: &App) -> String {
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw(f, app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        buffer
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<Vec<_>>()
+            .join("")
+    }
+
+    #[test]
+    fn draw_disk_list_shows_identifier_and_toshiba_badge() {
+        let mut app = App::new(true);
+        app.set_disks(vec![make_disk("disk4")], String::new());
+        let text = render(&app);
+        assert!(text.contains("disk4"));
+        assert!(text.contains("TOSHIBA 320GB"));
+    }
+
+    #[test]
+    fn draw_loading_screen_does_not_panic() {
+        let app = App::new(true);
+        let text = render(&app);
+        assert!(text.contains("Buscando discos"));
+    }
+
+    #[test]
+    fn draw_fatal_error_shows_message() {
+        let mut app = App::new(true);
+        app.fail_loading("no hay discos".to_string());
+        let text = render(&app);
+        assert!(text.contains("no hay discos"));
+    }
+
+    #[test]
+    fn draw_action_menu_lists_all_items() {
+        let mut app = App::new(true);
+        app.set_disks(vec![make_disk("disk4")], String::new());
+        app.open_disk_actions();
+        let text = render(&app);
+        for item in ACTION_MENU_ITEMS {
+            assert!(text.contains(item.label()), "falta la etiqueta: {}", item.label());
+        }
+    }
+
+    #[test]
+    fn draw_format_options_lists_formats_for_gpt() {
+        let mut app = App::new(true);
+        app.set_disks(vec![make_disk("disk4")], String::new());
+        app.open_disk_actions();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::FormatGpt)
+            .unwrap();
+        app.confirm_action_menu_selection();
+        let text = render(&app);
+        assert!(text.contains(FormatOption::ExFat.label()));
+        assert!(text.contains(FormatOption::MacOsExtendedJournaled.label()));
+    }
+
+    #[test]
+    fn draw_confirm_shows_identifier_and_error_message_when_flagged() {
+        let mut app = App::new(true);
+        app.set_disks(vec![make_disk("disk4")], String::new());
+        app.open_disk_actions();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::QuickWipe)
+            .unwrap();
+        app.confirm_action_menu_selection();
+        for c in "wrong".chars() {
+            app.push_confirmation_char(c);
+        }
+        app.try_confirm();
+        let text = render(&app);
+        assert!(text.contains("disk4"));
+        assert!(text.contains("no coincide"));
+    }
+
+    #[test]
+    fn draw_executing_with_determinate_progress_shows_percentage() {
+        let mut app = App::new(true);
+        app.set_disks(vec![make_disk("disk4")], String::new());
+        app.open_disk_actions();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::QuickWipe)
+            .unwrap();
+        app.confirm_action_menu_selection();
+        for c in "disk4".chars() {
+            app.push_confirmation_char(c);
+        }
+        app.try_confirm();
+        app.update_progress(ProgressUpdate {
+            stage: "Borrando cabecera".to_string(),
+            current: 50,
+            total: 100,
+        });
+        let text = render(&app);
+        assert!(text.contains("50%"));
+        assert!(text.contains("Borrando cabecera"));
+    }
+
+    #[test]
+    fn draw_executing_with_indeterminate_progress_shows_spinner_hint() {
+        let mut app = App::new(true);
+        app.set_disks(vec![make_disk("disk4")], String::new());
+        app.open_disk_actions();
+        app.action_menu_index = ACTION_MENU_ITEMS
+            .iter()
+            .position(|i| *i == ActionMenuItem::FormatGpt)
+            .unwrap();
+        app.confirm_action_menu_selection();
+        app.confirm_format_options_selection();
+        for c in "disk4".chars() {
+            app.push_confirmation_char(c);
+        }
+        app.try_confirm();
+        let text = render(&app);
+        assert!(text.contains("no reporta avance por bytes"));
+    }
+
+    #[test]
+    fn draw_result_success_shows_stdout_and_duration() {
+        let mut app = App::new(true);
+        app.executing_started_at = Some(std::time::Instant::now());
+        app.complete_execution(CommandOutput {
+            success: true,
+            command_line: "diskutil eraseDisk ...".to_string(),
+            stdout: "todo salió bien".to_string(),
+            stderr: String::new(),
+        });
+        let text = render(&app);
+        assert!(text.contains("todo salió bien"));
+        assert!(text.contains("Duración"));
+    }
+
+    #[test]
+    fn draw_result_failure_shows_error_message() {
+        let mut app = App::new(true);
+        app.executing_started_at = Some(std::time::Instant::now());
+        app.fail_execution("el disco no responde".to_string());
+        let text = render(&app);
+        assert!(text.contains("el disco no responde"));
+    }
+
+    #[test]
+    fn header_shows_dry_run_banner_in_simulation_mode() {
+        let app = App::new(true);
+        let text = render(&app);
+        assert!(text.contains("MODO SIMULACIÓN"));
+    }
+
+    #[test]
+    fn header_shows_real_mode_banner_when_not_dry_run() {
+        let app = App::new(false);
+        let text = render(&app);
+        assert!(text.contains("MODO REAL"));
+    }
+
+    #[test]
+    fn format_duration_secs_switches_from_seconds_to_minutes() {
+        assert_eq!(format_duration_secs(45.0), "45s");
+        assert_eq!(format_duration_secs(65.0), "1m05s");
+        assert_eq!(format_duration_secs(3661.0), "61m01s");
+    }
+
+    #[test]
+    fn format_duration_secs_rejects_non_finite_values() {
+        assert_eq!(format_duration_secs(f64::NAN), "?");
+        assert_eq!(format_duration_secs(-1.0), "?");
+    }
+
+    #[test]
+    fn spinner_frame_cycles_through_all_frames() {
+        let frames: std::collections::HashSet<char> =
+            (0..10).map(|i| spinner_frame(Duration::from_millis(i * 100))).collect();
+        assert_eq!(frames.len(), 10, "cada intervalo de 100ms debe dar un frame distinto");
+    }
+
+    #[test]
+    fn confirm_screen_without_selected_disk_does_not_panic() {
+        let app = App {
+            screen: Screen::Confirm {
+                action: PendingAction::QuickWipe,
+                error: false,
+            },
+            ..App::new(true)
+        };
+        render(&app);
+    }
 }
